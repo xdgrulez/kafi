@@ -33,7 +33,8 @@ Kafi Streams has already been presented at:
 > which excludes AI use (training, fine-tuning, datasets, retrieval corpora) by
 > large AI companies unless they hold a commercial license or release their
 > resulting models openly. See [COMMERCIAL.md](COMMERCIAL.md).
-> Everyone else may use, modify, and distribute the code under Apache-2.0.
+> Everyone else may use, modify, and distribute the code under Apache-2.0,
+> and of course freely use AI tools like Claude and Codex.
 
 ## License
 
