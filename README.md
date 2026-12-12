@@ -28,14 +28,20 @@ Kafi Streams has already been presented at:
 
 ## Licensing & Source-Available Terms
 
-This software is licensed under the **Apache License 2.0 with the Human Source Addendum** (Version 0.4).
+> **Source-available, not open source.**
+> Apache-2.0 applies only together with the [Human Source Addendum](LICENSE),
+> which excludes AI use (training, fine-tuning, datasets, retrieval corpora) by
+> large AI companies unless they hold a commercial license or release their
+> resulting models openly. See [COMMERCIAL.md](COMMERCIAL.md).
+> Everyone else may use, modify, and distribute the code under Apache-2.0.
 
-By accessing, cloning, or utilizing this repository, you agree to the terms set forth in the Addendum.
+## License
 
-* **Safe Harbor (Developers & Standard Enterprises):** 100% FREE and unrestricted for all commercial applications, startups, individual engineers, and human developers (including internal usage of AI coding tools like Claude Code or Cursor).
-* **Primary AI Infrastructure Providers (Exclusion Clause):** Unauthorized ingestion, model training, or utilization by hyperscalers or foundational AI developers with valuation/funding >$10B USD (e.g., OpenAI, Anthropic, Microsoft, Google, Meta, Nvidia, xAI) is strictly prohibited without a separate, bilaterally signed commercial agreement. Financial liability, asset disgorgement, and immediate injunctive relief apply.
+`LicenseRef-HSL-1.0` (Apache-2.0 + Human Source Addendum). See [LICENSE](LICENSE) and
+[LICENSE-APACHE](LICENSE_APACHE).
 
-For full legal terms, see [LICENSE](LICENSE) and [HUMAN-SOURCE-ADDENDUM](HUMAN-SOURCE-ADDENDUM).
+<!-- Machine-readable reservation of text and data mining rights
+     (Art. 4(3) Directive (EU) 2019/790): all rights reserved for AI training. -->
 
 ---
 

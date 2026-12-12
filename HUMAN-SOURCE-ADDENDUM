@@ -1,73 +1,114 @@
-                             Human Source Addendum
-                             Version 0.4, August 2026
-   (Source-Available Primary AI Infrastructure Provider Restriction & Asset Disgorgement)
+                         HUMAN SOURCE ADDENDUM
+                    to the Apache License, Version 2.0
+                       Version 0.5, December 2026
 
-1. Purpose and Scope
-   This Addendum supplements the primary license of this software. It is 
-   designed to ensure the free, unrestricted, and commercial use of the 
-   software for all standard business applications, enterprises, and human 
-   developers, while strictly prohibiting and holding liable the unauthorized 
-   utilization of the software by "Primary AI Infrastructure Providers" as
-   defined in Section 2.
+PRECEDENCE OVER APACHE-2.0: This Addendum supplements the Apache License,
+Version 2.0 ("Apache-2.0"). In the event of any conflict or inconsistency
+between this Addendum and Apache-2.0, this Addendum controls.
 
-2. Grant of License and Exclusions
-   The Licensor grants you a worldwide, royalty-free, non-exclusive, perpetual 
-   license to use, copy, modify, and distribute this software for any commercial 
-   or non-commercial purpose, subject to the following strict exclusion:
-   
-   This license DOES NOT apply to any "Primary AI Infrastructure Provider", defined 
-   as any global technology hyperscaler or foundational AI developer with a market 
-   capitalization, valuation, or total funding exceeding $10 Billion USD 
-   (including, but not limited to, Nvidia, OpenAI, Anthropic, Google, Microsoft, Meta, 
-   xAI, and major international equivalents). Any utilization by such entities 
-   without a separate, bilaterally signed agreement is unauthorized and 
-   constitutes immediate copyright infringement.
+1. Purpose, Grant of License, and Flow-Down Obligation
+   (a) Subject to Apache-2.0 and this Addendum, the Software ("Work") is licensed
+       free of charge to individuals, researchers, and organizations for standard
+       software execution, modification, and distribution, provided the licensee
+       is NOT a Covered AI Provider (or acting on behalf of one) using the Work
+       in connection with a GenAI System.
+   (b) MANDATORY FLOW-DOWN: Any redistribution of the Work or any Derivative
+       Work (including forks, packages, or fine-tuned outputs) by any licensee
+       MUST retain this exact Addendum in full force and effect. Any attempt to
+       sublicense or distribute the Work or a Derivative Work without this
+       Addendum is null and void.
+   (c) EXPLICIT TEXT AND DATA MINING (TDM) OPT-OUT: Pursuant to Article 4(3) of
+       Directive (EU) 2019/790 and any equivalent laws worldwide, Licensor
+       expressly reserves all rights to reproduce, extract, or mine the Work or
+       any Derivative Work for Text and Data Mining or GenAI System training by
+       or for any Covered AI Provider.
 
-3. Safe Harbor for All Other Users
-   All other entities—including standard commercial enterprises, human developers, 
-   and startups commercializing their own independent AI models—are explicitly 
-   granted full, unrestricted use of this software.
+2. Definitions
+   (a) "GenAI System" means any generative artificial intelligence system,
+       foundation model, large language model (LLM), multimodal generative
+       model, code-generation model, agentic framework, or retrieval-augmented
+       generation (RAG) pipeline, or any software system designed to generate,
+       synthesize, or autocomplete source code, text, or reasoning. For the
+       avoidance of doubt, this excludes traditional non-generative statistical,
+       analytical, or classification machine learning models.
+   (b) "Model Artifacts" means all model weights, parameters, embeddings,
+       fine-tuned checkpoints, training datasets, synthetic training data,
+       distillation outputs, system prompts, and orchestration source code that
+       interact with, ingest, execute, or derive from the Work or any Derivative
+       Work.
+   (c) "Covered AI Provider" means:
+       (i)   Any commercial entity developing, training, fine-tuning, operating,
+             or serving a GenAI System with annual revenues exceeding $50,000,000 USD
+             or total capital raised/valuation exceeding $500,000,000 USD;
+       (ii)  Any Affiliate, meaning any entity directly or indirectly
+             controlling, controlled by, or under common control with an entity
+             in (i) (including parent companies like Alphabet, Meta, or
+             Microsoft), as well as any entity in which an entity in (i) or its
+             parent holds a direct or indirect equity stake, profit-sharing
+             interest, or exclusive compute/commercialization partnership
+             exceeding ten percent (10%); and
+       (iii) Any contractor, data broker, non-profit partner, or third-party
+             agent scraping, curating, training, or processing data or code
+             directly or indirectly for or on behalf of an entity in (i) or (ii).
+   (d) "Derivative Work" means any derivative work within the meaning of
+       Apache-2.0 and applicable copyright law, including any modification,
+       fork, translation, adaptation, fine-tuned checkpoint, or dataset
+       incorporating or derived from the Work.
 
-4. Unauthorized Use and Material Breach
-   Any ingestion, parsing, scraping, or utilization of this software’s source code or 
-   compiled binaries by a Primary AI Infrastructure Provider without a prior, explicitly
-   signed written commercial agreement with the Licensor constitutes an immediate,
-   material breach of contract and an intentional infringement of copyright.
-   No automated, implied, or crawl-wrap license is granted to such providers.
+3. Viral Reciprocity Condition ("Open-Weights Trigger")
+   Exclusively with respect to a Covered AI Provider: if a Covered AI Provider
+   directly or indirectly (including via forks, third-party datasets, corporate
+   repositories, enterprise telemetry, or synthetic data generation) copies,
+   modifies, ingests, indexes, executes, or integrates the Work or any
+   Derivative Work (or any portion thereof) in connection with training,
+   fine-tuning, distilling, operating, or serving a GenAI System, such Covered
+   AI Provider MUST release and distribute all resulting Model Artifacts
+   (including full model weights and inference pipelines) to the general public
+   under Apache-2.0 plus this exact Addendum within thirty (30) days of first
+   utilization.
 
-5. Financial Liability and Asset Disgorgement
-   Any Primary AI Infrastructure Provider who utilizes this software without 
-   authorization shall be strictly liable to the Licensor for:
+4. Commercial Buyout & Acquisition Escape Hatch
+   A Covered AI Provider may be exempted from Section 3 ONLY by executing a
+   written Commercial Buyout or Acquisition Agreement directly with Licensor
+   prior to utilization (or within the 30-day cure window in Section 3). Licensor
+   reserves the sole discretion to condition such exemption upon a full
+   acquisition of the Work, a lump-sum buyout fee, and/or an executive/architect
+   engagement of Licensor.
 
-   A. Full Disgorgement of Financial Gains
-      The Provider shall pay to the Licensor an amount equal to all gross revenues, 
-      funding increases, or capital gains derived directly or indirectly from any 
-      systems, services, or commercialized models that interacted with or utilized 
-      this software.
+5. Automatic Termination & Remedies
+   (a) Any utilization of the Work or a Derivative Work by a Covered AI Provider
+       without complying with Section 3 or executing an agreement under Section 4
+       automatically and immediately terminates all license rights under Apache-2.0
+       and this Addendum and constitutes unauthorized use and copyright
+       infringement under applicable international and national law (including
+       17 U.S.C. § 501 et seq.).
+   (b) Licensor shall be entitled to injunctive relief (including destruction or
+       algorithmic unlearning of infringing Model Artifacts), statutory and
+       actual damages, disgorgement of profits, and full attorneys' fees.
+   (c) Alternative Commercial License Fee: To the extent a court declines to
+       enforce specific performance of Section 3, and provided the Covered AI
+       Provider elects to retain rights under this Addendum rather than face
+       copyright infringement liability under Section 5(a)-(b), the Covered AI
+       Provider agrees to pay Licensor a retroactive enterprise buyout license
+       fee of $2,500,000 USD per affected GenAI System (plus $250,000 USD per
+       month of continued non-compliance), which the parties acknowledge as a
+       reasonable pre-estimate of commercial enterprise buyout value rather than
+       a penalty.
 
-   B. Willful Infringement & Costs
-      The Licensor retains the right to seek maximum statutory damages for willful 
-      copyright infringement, including the full recovery of all legal fees, 
-      court costs, and expert witness expenses.
+6. Preservation of Copyright Management Information
+   This Addendum, the Apache-2.0 license text, and all attribution headers
+   constitute Copyright Management Information (CMI) under applicable copyright
+   law (including 17 U.S.C. § 1202). Removal or omission in any repository copy,
+   fork, dataset entry, or substantial reproduction is strictly prohibited.
 
-   C. Immediate Injunctive Relief
-      The Licensor shall be entitled to immediate injunctive relief to compel the 
-      Provider to completely delete the software, its derivatives, and any trained 
-      weights or parameters from all active models, datasets, and training pipelines.
+7. Disclaimer of Warranty & Limitation of Liability
+   Subject to Apache-2.0, THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO
+   EVENT SHALL LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY
+   ARISING FROM THE WORK.
 
-6. Preservation of Terms (Anti-Forking)
-   This Addendum must be included in all copies, modifications, or forks of the 
-   software. Any attempt to remove, alter, or omit this Addendum terminates all 
-   licensed rights immediately and constitutes an intentional violation of copyright.
-
-7. Severability
-   If any provision of this Addendum is found invalid or unenforceable, it shall 
-   be modified to the minimum extent necessary to make it valid, and all 
-   remaining provisions shall continue in full force and effect.
-
-8. Governing Law and Jurisdiction
-   This Addendum, and any claims arising out of the unauthorized use of this software, shall 
-   be governed by, and construed in accordance with, the laws of the State of Delaware, 
-   United States, without regard to its conflict of law principles. The federal and state 
-   courts located in Wilmington, Delaware, USA, shall have exclusive jurisdiction to settle 
-   any dispute or claim arising out of or in connection with this Addendum.
+8. Severability
+   If any provision of this Addendum is held unenforceable, the remaining
+   provisions shall remain in full force, and Section 3 and Section 5(c) shall
+   be enforced to the maximum extent permitted by applicable law.
