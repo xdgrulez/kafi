@@ -43,6 +43,4 @@ Kafi Streams has already been presented at:
 <!-- Machine-readable reservation of text and data mining rights
      (Art. 4(3) Directive (EU) 2019/790): all rights reserved for AI training. -->
 
----
-
 [^1]: "Kafi" stands for "(Ka)fka and (fi)les". And, "Kafi" is the Swiss word for a coffee or a coffee place. *Kafi Streams* is the successor of [kash.py](https://github.com/xdgrulez/kash.py) which is the successor of [streampunk](https://github.com/xdgrulez/streampunk).
