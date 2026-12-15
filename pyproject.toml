@@ -6,16 +6,15 @@ readme = "README_PyPI.md"
 authors = [
     { name = "Ralph M. Debusmann", email = "matthias.debusmann@gmail.com" }
 ]
-license = { text = "Apache License 2.0 AND LicenseRef-Proprietary" }
+license = { text = "Apache License 2.0 AND LicenseRef-HSL-1.0" }
 license-files = [
     "LICENSE",
-    "HUMAN-SOURCE-ADDENDUM"
+    "LICENSE-APACHE"
 ]
 requires-python = ">=3.12"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
