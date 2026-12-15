@@ -1413,7 +1413,7 @@ class TopologyNode:
             tn: the newly created topology node of the operator"""
         trigger_tn = (
             self
-            .join_pred(time_tn.max(ts_fun),
+            .join_pred(time_tn.max(ts_fun, **kwargs),
                   lambda r_end_ts_tuple, latest_ts: trigger_fun(r_end_ts_tuple, latest_ts),
                   lambda r_end_ts_tuple, _: project_fun(r_end_ts_tuple),
                   **kwargs)
@@ -1567,9 +1567,9 @@ class TopologyNode:
                                                      agg_initial_any,
                                                      project_fun,
                                                      **kwargs)
-        trigger_tn = group_by_agg_tn.map(trigger_project_fun)
+        trigger_tn = group_by_agg_tn.map(trigger_project_fun, **kwargs)
         #
-        trigger_tn = trigger_tn._filter(lambda _, w: w > 0) if trigger_positive_only_bool else trigger_tn
+        trigger_tn = trigger_tn._filter(lambda _, w: w > 0, **kwargs) if trigger_positive_only_bool else trigger_tn
         #
         return trigger_tn
     
