@@ -34,8 +34,6 @@ class FSConsumer(StorageConsumer):
         #
         return self.topic_str_list
 
-    #
-  
     def consume_impl(self, **kwargs):
         """Consume the next batch of messages.
 

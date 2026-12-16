@@ -203,7 +203,11 @@ class Streams(TopologyNode):
         outputs_int = 0
         #
         def progress_fun(built_tn, source_str_offsets_dict_dict, time_int):
-            sys.stdout.write(f"\rUptime: {(time_int - initial_time_int) / 1000:.3f}s, State size: {built_tn.get_state_size() / 1024:.2f} KB, Source offsets: {source_str_offsets_dict_dict}, Sink outputs: {outputs_int}")
+            if kwargs.get("state", False):
+                sys.stdout.write(f"\rUptime: {(time_int - initial_time_int) / 1000:.3f}s, State size: {built_tn.get_state_size() / 1024:.2f} KB, Source offsets: {source_str_offsets_dict_dict}, Sink outputs: {outputs_int} ")
+            else:
+                sys.stdout.write(f"\rUptime: {(time_int - initial_time_int) / 1000:.3f}s, Source offsets: {source_str_offsets_dict_dict}, Sink outputs: {outputs_int} ")
+            #
             sys.stdout.flush()
         #
         step_fun = kwargs["step_fun"] if "step_fun" in kwargs else lambda _1, _2: None

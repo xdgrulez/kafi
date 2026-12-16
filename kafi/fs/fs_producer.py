@@ -55,16 +55,16 @@ class FSProducer(StorageProducer):
             if len(m_list) > 0:
                 start_timestamp_int = m_list[0]["timestamp"][1]
                 end_timestamp_int = m_list[-1]["timestamp"][1]
+                start_offset_int = last_offsets_dict[partition_int]
+                end_offset_int = start_offset_int + len(m_list) - 1
+                rel_file_str = f"{partition_int:09},{start_offset_int:021},{end_offset_int:021},{start_timestamp_int},{end_timestamp_int}"
+                abs_path_file_str = os.path.join(topic_abs_dir_str, "partitions", rel_file_str)
                 #
                 messages_bytes = b""
                 for m in m_list:
-                    start_offset_int = last_offsets_dict[partition_int]
-                    end_offset_int = start_offset_int + len(m_list) - 1
-                    #
-                    abs_path_file_str = os.path.join(topic_abs_dir_str, "partitions", f"{partition_int:09},{start_offset_int:021},{end_offset_int:021},{start_timestamp_int},{end_timestamp_int}")
-                    #
                     message_bytes = str(m).encode("utf-8") + b"\n"
                     #
                     messages_bytes += message_bytes
                 #
                 self.storage_obj.admin.write_bytes(abs_path_file_str, messages_bytes)
+                self.storage_obj.admin.add_partition_file_to_index(self.topic_str, rel_file_str)
