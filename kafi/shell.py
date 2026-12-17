@@ -64,7 +64,7 @@ class Shell(Functional):
 
     #
 
-    def cp(self, source_topic, target_storage, target_topic, map_fun=lambda x: x, n=ALL_MESSAGES, flatmap_fun=None, **kwargs):
+    def cp(self, source_topic, target_storage, target_topic=None, map_fun=lambda x: x, n=ALL_MESSAGES, flatmap_fun=None, **kwargs):
         """Copy (optionally transforming/expanding) messages from one topic to another, possibly cross-storage.
 
         Args:
@@ -78,6 +78,9 @@ class Shell(Functional):
 
         Returns:
             tuple: (number of messages consumed as int, number of messages produced as int)"""
+        if target_topic is None:
+            target_topic = source_topic
+        #
         if flatmap_fun is not None:
             return self.flatmap_to(source_topic, target_storage, target_topic, flatmap_fun, n, **kwargs)
         else:

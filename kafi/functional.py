@@ -25,27 +25,26 @@ class Functional:
         #
         consumer = self.consumer(topic, **kwargs)
         #
-        progress_num_messages_int = self.progress_num_messages()
-        consume_tqdm = tqdm(disable=verbose_int <= 0, unit=" msg", desc="Consuming", miniters=progress_num_messages_int, mininterval=0)
-        #
-        def foldl_fun1(acc_consume_message_counter_int_tuple, m):
-            (acc, consume_message_counter_int) = acc_consume_message_counter_int_tuple
+        tqdm_progress_num_messages_int = self.consume_batch_size() if self.consume_batch_size() < self.progress_num_messages() else self.progress_num_messages()
+        with tqdm(disable=verbose_int <= 0, unit=" msg", desc="Consuming", miniters=tqdm_progress_num_messages_int, mininterval=0) as consume_tqdm:
+            def foldl_fun1(acc_consume_message_counter_int_tuple, m):
+                (acc, consume_message_counter_int) = acc_consume_message_counter_int_tuple
+                #
+                acc = foldl_fun(acc, m)
+                #
+                consume_message_counter_int += 1
+                #
+                consume_tqdm.update(1)
+                #
+                return (acc, consume_message_counter_int)
             #
-            acc = foldl_fun(acc, m)
+            acc_consume_message_counter_int_tuple = consumer.foldl(foldl_fun1, (initial_acc, 0), n, **kwargs)
             #
-            consume_message_counter_int += 1
-            #
-            consume_tqdm.update(1)
-            #
-            return (acc, consume_message_counter_int)
-        #
-        acc_consume_message_counter_int_tuple = consumer.foldl(foldl_fun1, (initial_acc, 0), n, **kwargs)
-        #
-        consumer.close()
-        # Finalize tqdm with a newline.
-        if (verbose_int > 0):
-            consume_tqdm.close()
-            print()
+            consumer.close()
+            # Finalize tqdm with a newline.
+            if (verbose_int > 0):
+                consume_tqdm.close()
+                print()
         #
         return acc_consume_message_counter_int_tuple
 
@@ -132,57 +131,56 @@ class Functional:
             tuple: (final acc, number of messages consumed as int, number of messages produced as int)"""
         verbose_int = self.verbose()
         #
-        progress_num_messages_int = self.progress_num_messages()
-        consume_tqdm = tqdm(disable=verbose_int <= 0, unit=" msg", desc="Consuming", miniters=progress_num_messages_int, mininterval=0)
-        produce_tqdm = tqdm(disable=verbose_int <= 0, unit=" msg", desc="Producing", miniters=progress_num_messages_int, mininterval=0)
+        tqdm_consume_progress_num_messages_int = self.consume_batch_size() if self.consume_batch_size() < self.progress_num_messages() else self.progress_num_messages()
+        tqdm_produce_progress_num_messages_int = self.produce_batch_size() if self.produce_batch_size() < self.progress_num_messages() else self.progress_num_messages()
         #
-        def foldl_to_fun1(acc_consume_message_counter_int_produce_batch_size_int_produce_batch_m_list_produce_message_counter_int_tuple, m):
-            (acc, consume_message_counter_int, produce_batch_size_int, produce_batch_m_list, produce_message_counter_int) = acc_consume_message_counter_int_produce_batch_size_int_produce_batch_m_list_produce_message_counter_int_tuple
+        with tqdm(disable=verbose_int <= 0, unit=" msg", desc="Consuming", miniters=tqdm_consume_progress_num_messages_int, mininterval=0) as consume_tqdm, tqdm(disable=verbose_int <= 0, unit=" msg", desc="Producing", miniters=tqdm_produce_progress_num_messages_int, mininterval=0) as produce_tqdm:
+            def foldl_to_fun1(acc_consume_message_counter_int_produce_batch_size_int_produce_batch_m_list_produce_message_counter_int_tuple, m):
+                (acc, consume_message_counter_int, produce_batch_size_int, produce_batch_m_list, produce_message_counter_int) = acc_consume_message_counter_int_produce_batch_size_int_produce_batch_m_list_produce_message_counter_int_tuple
+                #
+                (acc, m_list) = foldl_to_fun(acc, m)
+                #
+                consume_message_counter_int += 1
+                consume_tqdm.update(1)
+                #
+                produce_batch_m_list += m_list
+                #
+                if len(produce_batch_m_list) == produce_batch_size_int:
+                    target_producer.produce_list(produce_batch_m_list, **target_kwargs)
+                    #
+                    produced_int = len(produce_batch_m_list)
+                    produce_message_counter_int += produced_int
+                    #                
+                    produce_tqdm.update(produced_int)
+                    #
+                    return (acc, consume_message_counter_int, produce_batch_size_int, [], produce_message_counter_int)
+                else:
+                    return (acc, consume_message_counter_int, produce_batch_size_int, produce_batch_m_list, produce_message_counter_int)
             #
-            (acc, m_list) = foldl_to_fun(acc, m)
+            source_kwargs = copy_kwargs("source", **kwargs)
             #
-            consume_message_counter_int += 1
-            consume_tqdm.update(1)
+            target_kwargs = copy_kwargs("target", **kwargs)
             #
-            produce_batch_m_list += m_list
+            produce_batch_size_int = kwargs["produce_batch_size"] if "produce_batch_size" in kwargs else self.produce_batch_size()
             #
-            if len(produce_batch_m_list) == produce_batch_size_int:
+            consumer = self.consumer(topic, **source_kwargs)
+            #
+            target_producer = target_storage.producer(target_topic, **target_kwargs)
+            #
+            (acc, consume_message_counter_int, _, produce_batch_m_list, produce_message_counter_int) = consumer.foldl(foldl_to_fun1, (initial_acc, 0, produce_batch_size_int, [], 0), n, **kwargs)
+            #
+            consumer.close()
+            #
+            if len(produce_batch_m_list) > 0:
                 target_producer.produce_list(produce_batch_m_list, **target_kwargs)
-                #
-                produced_int = len(produce_batch_m_list)
-                produce_message_counter_int += produced_int
-                #                
-                produce_tqdm.update(produced_int)
-                #
-                return (acc, consume_message_counter_int, produce_batch_size_int, [], produce_message_counter_int)
-            else:
-                return (acc, consume_message_counter_int, produce_batch_size_int, produce_batch_m_list, produce_message_counter_int)
-
-        #
-        source_kwargs = copy_kwargs("source", **kwargs)
-        #
-        target_kwargs = copy_kwargs("target", **kwargs)
-        #
-        produce_batch_size_int = kwargs["produce_batch_size"] if "produce_batch_size" in kwargs else target_storage.produce_batch_size()
-        #
-        consumer = self.consumer(topic, **source_kwargs)
-        #
-        target_producer = target_storage.producer(target_topic, **target_kwargs)
-        #
-        (acc, consume_message_counter_int, _, produce_batch_m_list, produce_message_counter_int) = consumer.foldl(foldl_to_fun1, (initial_acc, 0, produce_batch_size_int, [], 0), n, **kwargs)
-        #
-        consumer.close()
-        #
-        if len(produce_batch_m_list) > 0:
-            target_producer.produce_list(produce_batch_m_list, **target_kwargs)
-            produce_message_counter_int += len(produce_batch_m_list)
-        #
-        target_producer.close()
-        #
-        if (verbose_int > 0):
-            consume_tqdm.close()
-            produce_tqdm.close()
-            print()
+                produce_message_counter_int += len(produce_batch_m_list)
+            #
+            target_producer.close()
+            #
+            if (verbose_int > 0):
+                consume_tqdm.close()
+                produce_tqdm.close()
+                print()
         #
         return (acc, consume_message_counter_int, produce_message_counter_int)
 

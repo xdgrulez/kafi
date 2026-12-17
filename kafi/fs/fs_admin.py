@@ -1,5 +1,4 @@
 import ast
-from bisect import bisect_right
 from fnmatch import fnmatch
 import os
 
@@ -9,7 +8,6 @@ from kafi.helpers import get_millis, pattern_match
 class FSAdmin(StorageAdmin):
     def __init__(self, fs_obj, **kwargs):
         super().__init__(fs_obj, **kwargs)
-        self._partition_file_index_cache = {}
         #
         self.default_state_str = "stable"
 
@@ -85,7 +83,6 @@ class FSAdmin(StorageAdmin):
                 self.delete_dir(os.path.join(topic_abs_dir_str, rel_dir_str))
             #
             self.delete_dir(topic_abs_dir_str)
-            self._partition_file_index_cache.pop(topic_str, None)
         #
         return topic_str_list
     
@@ -121,10 +118,10 @@ class FSAdmin(StorageAdmin):
                     message_bytes_list = messages_bytes.split(b"\n")[:-1]
                     #
                     for message_bytes in message_bytes_list:
-                        m = ast.literal_eval(message_bytes.decode("utf-8"))
+                        message_dict = ast.literal_eval(message_bytes.decode("utf-8"))
                         #
-                        if m["timestamp"][1] >= offsets_dict[partition_int]:
-                            offsets_dict[partition_int] = m["offset"]
+                        if message_dict["timestamp"][1] >= offsets_dict[partition_int]:
+                            offsets_dict[partition_int] = message_dict["offset"]
                             break
         #
         if replace_not_found_bool:
@@ -157,25 +154,30 @@ class FSAdmin(StorageAdmin):
     #
 
     def watermarks(self, pattern, **kwargs):
-        patterns = [pattern] if isinstance(pattern, str) else pattern
-        if patterns is not None and all(not any(c in p for c in "*?[") for p in patterns):
-            topic_str_list = [
-                topic_str for topic_str in patterns
-                if self.exists_file(os.path.join(self.get_topic_abs_path_str(topic_str), "metadata"))
-            ]
-        else:
-            topic_str_list = self.list_topics(pattern)
-        topic_str_list = self.storage_obj.filter_topics(topic_str_list, pattern)
+        topic_str_list = self.list_topics(pattern)
+        filtered_topic_str_list = self.storage_obj.filter_topics(topic_str_list, pattern)
+        #
+        def get_watermark_offsets(topic_str, partition_int):
+            topic_abs_dir_str = self.get_topic_abs_path_str(topic_str)
+            rel_file_str_list = self.list_files(os.path.join(topic_abs_dir_str, "partitions"))
+            partition_rel_file_str_list = [rel_file_str for rel_file_str in rel_file_str_list if int(rel_file_str.split(",")[0]) == partition_int]
+            partition_rel_file_str_list.sort()
+            low_offset_int = 0
+            high_offset_int = 0
+            if len(partition_rel_file_str_list) > 0:
+                first_partition_rel_file_str = partition_rel_file_str_list[0]
+                last_partition_rel_file_str = partition_rel_file_str_list[-1]
+                #
+                low_offset_int = int(first_partition_rel_file_str.split(",")[1])
+                high_offset_int = int(last_partition_rel_file_str.split(",")[2]) + 1
+            #
+            return (low_offset_int, high_offset_int)
+        #
+
         topic_str_partition_int_offsets_tuple_dict_dict = {}
-        for topic_str in topic_str_list:
-            index_dict = self._get_partition_file_index(topic_str)
+        for topic_str in filtered_topic_str_list:
             partitions_int = self.get_partitions(topic_str)
-            partition_int_offsets_tuple_dict = {}
-            for partition_int in range(partitions_int):
-                files = index_dict.get(partition_int, ((), ()))[0]
-                partition_int_offsets_tuple_dict[partition_int] = (
-                    (files[0][1], files[-1][2] + 1) if files else (0, 0)
-                )
+            partition_int_offsets_tuple_dict = {partition_int: get_watermark_offsets(topic_str, partition_int) for partition_int in range(partitions_int)}
             topic_str_partition_int_offsets_tuple_dict_dict[topic_str] = partition_int_offsets_tuple_dict
         #
         return topic_str_partition_int_offsets_tuple_dict_dict
@@ -196,51 +198,30 @@ class FSAdmin(StorageAdmin):
         #
         return topic_abs_dir_str
 
-    def _get_partition_file_index(self, topic_str):
-        cached = self._partition_file_index_cache.get(topic_str)
-        if cached is None:
-            files_by_partition = {}
-            partitions_dir_str = os.path.join(self.get_topic_abs_path_str(topic_str), "partitions")
-            for rel_file_str in self.list_files(partitions_dir_str):
-                partition_int, start_offset_int, end_offset_int = map(
-                    int, os.path.basename(rel_file_str).split(",")[:3]
-                )
-                files_by_partition.setdefault(partition_int, []).append(
-                    (rel_file_str, start_offset_int, end_offset_int)
-                )
-            cached = {}
-            for partition_int, files in files_by_partition.items():
-                files.sort(key=lambda item: item[1])
-                files = tuple(files)
-                cached[partition_int] = (files, tuple(item[1] for item in files))
-            self._partition_file_index_cache[topic_str] = cached
-        return cached
-
-    def add_partition_file_to_index(self, topic_str, rel_file_str):
-        index_dict = self._partition_file_index_cache.get(topic_str)
-        if index_dict is None:
-            return
-        partition_int, start_offset_int, end_offset_int = map(
-            int, os.path.basename(rel_file_str).split(",")[:3]
-        )
-        files, _ = index_dict.get(partition_int, ((), ()))
-        files = [item for item in files if item[0] != rel_file_str]
-        files.append((rel_file_str, start_offset_int, end_offset_int))
-        files.sort(key=lambda item: item[1])
-        files = tuple(files)
-        index_dict[partition_int] = (files, tuple(item[1] for item in files))
-
     def get_file_abs_path_str(self, file_str):
         file_abs_file_str = os.path.join(self.storage_obj.root_dir(), "files", file_str)
         #
         return file_abs_file_str
 
     def find_partition_file_str_by_offset(self, topic_str, partition_int, to_find_offset_int):
-        files, starts = self._get_partition_file_index(topic_str).get(partition_int, ((), ()))
-        file_index_int = bisect_right(starts, to_find_offset_int) - 1
-        if file_index_int >= 0 and files[file_index_int][2] >= to_find_offset_int:
-            return files[file_index_int][0]
-        return None
+        # Get sorted list of all relative file names rel_file_str_list for the partition files for partition_int of topic_str.
+        topic_abs_dir_str = self.get_topic_abs_path_str(topic_str)
+        rel_file_str_list1 = self.list_files(os.path.join(topic_abs_dir_str, "partitions"))
+        rel_file_str_list = [rel_file_str for rel_file_str in rel_file_str_list1 if int(rel_file_str.split(",")[0]) == partition_int]
+        if rel_file_str_list == []:
+            return None
+        rel_file_str_list.sort()
+        # Now find the first file in which the message with offset to_find_offset_int is contained :)
+        rel_file_str_start_offset_int_end_offset_int_tuple_dict = {rel_file_str: (int(rel_file_str.split(",")[1]), int(rel_file_str.split(",")[2])) for rel_file_str in rel_file_str_list}
+        found_rel_file_str = None
+        for rel_file_str, start_offset_int_end_offset_int_tuple in rel_file_str_start_offset_int_end_offset_int_tuple_dict.items():
+            (start_offset_int, end_offset_int) = start_offset_int_end_offset_int_tuple
+            #
+            if to_find_offset_int >= start_offset_int and to_find_offset_int <= end_offset_int:
+                found_rel_file_str = rel_file_str
+                break
+        #
+        return found_rel_file_str
 
     def find_partition_file_str_by_timestamp(self, topic_str, partition_int, to_find_timestamp_int):
         # Get sorted list of all relative file names rel_file_str_list for the partition files for partition_int of topic_str.
@@ -280,11 +261,17 @@ class FSAdmin(StorageAdmin):
         return found_rel_file_str
 
     def get_partition_files(self, topic_str, partition_int_list):
-        index_dict = self._get_partition_file_index(topic_str)
-        return {
-            partition_int: [item[0] for item in index_dict.get(partition_int, ((), ()))[0]]
-            for partition_int in partition_int_list
-        }
+        topic_abs_dir_str = self.get_topic_abs_path_str(topic_str)
+        #
+        rel_file_str_list = self.list_files(os.path.join(topic_abs_dir_str, "partitions"))
+        #
+        def sort(list):
+            list.sort()
+            return list
+        #
+        partition_int_rel_file_str_list_dict = {partition_int: sort([rel_file_str for rel_file_str in rel_file_str_list if int(rel_file_str.split(",")[0]) == partition_int]) for partition_int in partition_int_list}
+        #
+        return partition_int_rel_file_str_list_dict
 
     #
 

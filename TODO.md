@@ -14,7 +14,11 @@
 
 ## Other
 
+* dependencies optional (e.g. Pandas)
+
 * support for new confluent-kafka-python features
+
+* duplicate progress lines
 
 * support for ctrl-c
 

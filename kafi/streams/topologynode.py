@@ -57,17 +57,36 @@ class TopologyNode:
         self._evaluator = None
         self._output_nodeId = None
         #
-        self._pack_fun = kwargs["pack_fun"] if "pack_fun" in kwargs else default_pack_fun
-        self._unpack_fun = kwargs["unpack_fun"] if "unpack_fun" in kwargs else default_unpack_fun
+        self._pack_fun = self.get_fun(lambda tn: tn._pack_fun, default_pack_fun, "pack_fun", **kwargs)
+        self._unpack_fun = self.get_fun(lambda tn: tn._unpack_fun, default_unpack_fun, "unpack_fun", **kwargs)
         #
-        self._to_zSet_fun = kwargs["to_zSet_fun"] if "to_zSet_fun" in kwargs else self.from_records
-        self._from_zSet_fun = kwargs["from_zSet_fun"] if "from_zSet_fun" in kwargs else self.to_records
+        self._to_zSet_fun = self.get_fun(lambda tn: tn._to_zSet_fun, self.from_records, "to_zSet_fun", **kwargs)
+        self._from_zSet_fun = self.get_fun(lambda tn: tn._from_zSet_fun, self.to_records, "to_zSet_fun", **kwargs)
         #
         self._source_str = None
         self._sink_str = None
         self._sink_str_list = None
         #
         self._reset_fun = None
+
+    #
+
+    # The pack, unpack, to_zSet, from_zSet function is either:
+    # * provided in kwargs,
+    # * inherited from the mothers (must not conflict for binary operators), or
+    # * the default function.
+    def get_fun(self, get_fun_from_tn, default_fun, fun_str, **kwargs):
+        if fun_str in kwargs:
+            return kwargs[fun_str]
+        else:
+            other_fun = None
+            for mother_tn in self._mother_tn_set:
+                fun = get_fun_from_tn(mother_tn)
+                if other_fun and not fun == other_fun:
+                    logger.warning(f"Binary operator {self._name_str} ({self._id_str}) has conflicting {fun_str} functions.")
+                other_fun = fun
+            #
+            return other_fun if other_fun else default_fun
 
     ###
     # Stateless operators
