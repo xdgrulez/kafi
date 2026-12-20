@@ -2,6 +2,7 @@ import re
 
 from tqdm.auto import tqdm
 
+from kafi.helpers import ppretty
 from kafi.functional import Functional
 
 # Constants
@@ -26,6 +27,9 @@ class Shell(Functional):
         (m_list, _) = self.map(topic, map_fun, n, **kwargs)
         return m_list
 
+    def pcat(self, topic, n=ALL_MESSAGES, map_fun=lambda x: x, **kwargs):
+        ppretty(self.cat(topic, n, map_fun, **kwargs))
+
     def head(self, topic, n=10, **kwargs):
         """First n messages of a topic (from the start, or from configured offsets).
 
@@ -37,6 +41,9 @@ class Shell(Functional):
         Returns:
             list: first n messages (or transformed results, per map_fun in kwargs)"""
         return self.cat(topic, n, **kwargs)
+
+    def phead(self, topic, n=10, **kwargs):
+        ppretty(self.head(topic, n, **kwargs))
 
     def tail(self, topic, n=10, **kwargs):
         """Last n messages of a topic (per partition, via negative offsets).
@@ -60,7 +67,11 @@ class Shell(Functional):
         kwargs["offsets"] = offsets_dict
         #
         (m_list, _) = self.map(topic, map_fun, n, **kwargs)
+        #
         return m_list
+
+    def ptail(self, topic, n=10, **kwargs):
+        ppretty(self.tail(topic, n, **kwargs))
 
     #
 

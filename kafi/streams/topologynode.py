@@ -945,7 +945,6 @@ class TopologyNode:
                     if expiry_ts_int >= max_ts_int:
                         new_state_dict[packed_r_end_ts_tuple] = w
                     else:
-                        logger.debug(f"Expired (max_ts: {max_ts_int} > expiry_ts: {expiry_ts_int}): {self._unpack_fun(packed_r_end_ts_tuple)}")
                         expired_dict[packed_r_end_ts_tuple] = -w
                 #
                 new_state_zSet = ZSet(new_state_dict)
