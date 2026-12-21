@@ -1,7 +1,7 @@
 from kafi.dechunker import Dechunker
 from kafi.helpers import get_millis
 
-import copy, sys, time
+import copy, json, sys, time
 
 from tqdm.auto import tqdm
 
@@ -339,7 +339,7 @@ class StorageConsumer(Dechunker):
                 topic_str_offsets_dict_dict = self.storage_obj.offsets_for_times(self.topic_str_list, topic_str_partition_int_timestamp_int_dict_dict, replace_not_found=True)
                 if self.storage_obj.verbose() > 0:
                     tqdm.write(f"Offsets for {ts_key_str} ({timestamp_int}):")
-                    tqdm.write(topic_str_offsets_dict_dict)
+                    tqdm.write(json.dumps(topic_str_offsets_dict_dict, indent=2))
             else:
                 topic_str_offsets_dict_dict = {topic_str: {} for topic_str in self.topic_str_list}
         # Check for any negative offsets...
