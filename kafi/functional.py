@@ -150,7 +150,7 @@ class Functional:
                     #
                     produced_int = len(produce_batch_m_list)
                     produce_message_counter_int += produced_int
-                    #                
+                    #  
                     produce_tqdm.update(produced_int)
                     #
                     return (acc, consume_message_counter_int, produce_batch_size_int, [], produce_message_counter_int)
@@ -173,7 +173,11 @@ class Functional:
             #
             if len(produce_batch_m_list) > 0:
                 target_producer.produce_list(produce_batch_m_list, **target_kwargs)
-                produce_message_counter_int += len(produce_batch_m_list)
+                #
+                produced_int = len(produce_batch_m_list)
+                produce_message_counter_int += produced_int
+                #
+                produce_tqdm.update(produced_int)
             #
             target_producer.close()
             #
