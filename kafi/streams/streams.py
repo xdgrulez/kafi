@@ -315,9 +315,11 @@ class Streams(TopologyNode):
         #
         source_str_m_list_dict = {}
         #
+        last_checkpointed_source_str_offsets_dict_dict = (
+            copy.deepcopy(source_str_offsets_dict_dict) if source_str_offsets_dict_dict else {}
+        )
         source_str_offsets_dict_dict = {}
         last_committed_source_str_offsets_dict_dict = {}
-        last_checkpointed_source_str_offsets_dict_dict = {}
         #
         try:
             while (stop_event is None or not stop_event.is_set()):
