@@ -4,6 +4,51 @@ from kafi.streams.topologynode import TopologyNode as Tn
 
 #
 
+def fill_empty_windows(r_list, start_ts_int, end_ts_int, ts_fun, size_int):
+    r_iterator = iter(r_list)
+    r = next(r_iterator, None)
+    ts_int = start_ts_int
+    #
+    while ts_int < end_ts_int:
+        window_end_ts_int = (ts_int // size_int) * size_int + size_int
+        found_r_in_window_bool = False
+        #
+        while r is not None and ts_fun(r) < window_end_ts_int:
+            if ts_fun(r) >= ts_int:
+                yield r
+                found_r_in_window_bool = True
+            r = next(r_iterator, None)
+        #
+        if not found_r_in_window_bool:
+            yield {"value": {"customer_id": 0, "price": 0, "ts": window_end_ts_int - size_int}}
+        #
+        ts_int = window_end_ts_int
+
+    while r is not None:
+        yield r
+        r = next(r_iterator, None)
+
+def split_for_expiry(r_list, ts_fun, expiry_int, anchor_ts_int=None):
+    batch_r_list = []
+    batch_r_list_list = []
+
+    for r in r_list:
+        ts_int = ts_fun(r)
+        if anchor_ts_int is None:
+            anchor_ts_int = ts_int
+
+        if batch_r_list and ts_int - anchor_ts_int > expiry_int:
+            batch_r_list_list.append(batch_r_list)
+            anchor_ts_int = ts_fun(batch_r_list[-1])
+            batch_r_list = [r]
+        else:
+            batch_r_list.append(r)
+
+    if batch_r_list:
+        batch_r_list_list.append(batch_r_list)
+
+    return batch_r_list_list
+
 class TestWindowsFillSplit(unittest.TestCase):
     def setUp(self):
         self.order_source_str = "orders"
@@ -13,24 +58,20 @@ class TestWindowsFillSplit(unittest.TestCase):
 
         ##
 
-        self.min_ts_int = None
         self.max_ts_int = None
 
         ##
     #
 
-    def test_tumbling_long_pause(self):
-        size_int = 10
-        allowed_lateness_int = 0
-        #
+    def get_topology_tumbling(self, ts_fun, size_int, allowed_lateness_int):
         order_source_tn = Tn.source(self.order_source_str)
         order_source_tn.to_zSet(Tn._from_records)
         order_tn = (
             order_source_tn
+            .expire_tumbling(ts_fun, size_int, allowed_lateness_int)
             .map(lambda r: {"customer_id": r["value"]["customer_id"],
                             "price": r["value"]["price"],
                             "ts": r["value"]["ts"]})
-            .expire_tumbling(lambda r: r["ts"], size_int, allowed_lateness_int)
             .distinct()
         )
         #
@@ -49,84 +90,78 @@ class TestWindowsFillSplit(unittest.TestCase):
             trigger_positive_only_bool=False
         ).sink(self.sink_str)
         #
-        built_tn = Tn.build(sink_tn)
-        built_tn.from_zSet(Tn._to_records)
+        tn = Tn.build(sink_tn)
+        tn.from_zSet(Tn._to_records)
         #
-        print("=== Step 1: An order from customer 1 (price=1, ts=5) arrives ===")
-        r_w_tuple_list = self.process(built_tn, customer_id_str=1, price_int=10, ts_int=5, w=1)
-        self.assert_output(r_w_tuple_list, [])
-        print("-> OK")
+        return tn
 
-        print("=== Step 2: Another order from customer 1 (price=1, ts=47) arrives ===")
-        r_w_tuple_list = self.process(built_tn, customer_id_str=2, price_int=1, ts_int=47, w=1)
+
+    def test_tumbling_one_batch_long_pause(self):
+        def ts_fun(r):
+            return r["value"]["ts"]
+        size_int = 10
+        allowed_lateness_int = 0
+        tn = self.get_topology_tumbling(ts_fun, size_int, allowed_lateness_int)
+        #
+        print("\n=== Step 1 ===")
+        r_list = [{"value": {"customer_id": 1, "price": 10, "ts": 5}},
+                  {"value": {"customer_id": 1, "price": 10, "ts": 47}}
+                  ]
+        r_w_tuple_list = self.process(tn, r_list, ts_fun, size_int, allowed_lateness_int)
         for r, w in r_w_tuple_list:
-            if w == 1:
-                print(json.dumps(r, indent=2))
+            print(json.dumps([r, w], indent=2))
+
+        print("\n=== Step 2 ===")
+        r_list = [{"value": {"customer_id": 1, "price": 10, "ts": 51}}]
+        r_w_tuple_list = self.process(tn, r_list, ts_fun, size_int, allowed_lateness_int)
+        for r, w in r_w_tuple_list:
+            print(json.dumps([r, w], indent=2))
         # self.assert_output(r_w_tuple_list, [])
-        print("-> OK")
+        # print("-> OK")
 
     #
 
-    def process(self, built_tn, customer_id_str, price_int, ts_int, w=1):
-        m = {"value": {"customer_id": customer_id_str, "price": price_int, "ts": ts_int}}
-        ##
+    def process(self, tn, r_list, ts_fun, size_int, allowed_lateness_int):
+        if not r_list:
+            return []
 
-        self.min_ts_int = min(self.min_ts_int, ts_int) if self.min_ts_int is not None else ts_int
-        self.max_ts_int = max(self.max_ts_int, ts_int) if self.max_ts_int is not None else ts_int
+        r_list.sort(key=ts_fun)
 
-        #
+        start_ts_int = (
+            (self.max_ts_int // size_int) * size_int + size_int
+            if self.max_ts_int is not None
+            else ts_fun(r_list[0])
+        )
+        end_ts_int = ts_fun(r_list[-1])
 
-        size_int = 10
+        late_r_list = [r for r in r_list if ts_fun(r) < start_ts_int]
+        on_time_r_list = [r for r in r_list if ts_fun(r) >= start_ts_int]
 
-        # 1. Fill
-        
-        fill_m_w_tuple_list = []
-        fill_ts_int = None
-        if self.max_ts_int - self.min_ts_int > size_int:
-            div_int = self.max_ts_int // size_int
-            for i in range(div_int):
-                fill_ts_int = self.min_ts_int + (i + 1) * size_int
-                fill_m = {"value": {"customer_id": "dummy", "price": 0, "ts": fill_ts_int}}
-                fill_m_w_tuple_list.append((fill_m, 1))
-        self.min_ts_int = fill_ts_int if fill_ts_int is not None else self.min_ts_int
-        #
-        m_w_tuple_list = fill_m_w_tuple_list + [(m, w)]
-        #
-        # print(m_w_tuple_list)
-        
-        # 2. Split
-        
-        batch_min_ts_int = min([m["value"]["ts"] for m, _ in m_w_tuple_list])
-        batch_max_ts_int = max([m["value"]["ts"] for m, _ in m_w_tuple_list])
-        if batch_max_ts_int - batch_min_ts_int > size_int:
-            batches_int = (batch_max_ts_int - batch_min_ts_int) // size_int
-            size = len(m_w_tuple_list) // batches_int
-            it = iter(m_w_tuple_list)
-            parts = [list(itertools.islice(it, size)) for _ in range(batches_int)]
-            rest = list(it)
-            parts.append(rest)
-            m_w_tuple_list_list = parts
-        else:
-            m_w_tuple_list_list = [m_w_tuple_list]
-        #
-        # print(m_w_tuple_list_list)
+        filled_r_list = list(
+            fill_empty_windows(on_time_r_list, start_ts_int, end_ts_int, ts_fun, size_int)
+        )
 
-        
-        # 3. Process filled splits
+        split_batches = split_for_expiry(
+            filled_r_list,
+            ts_fun,
+            size_int + size_int + allowed_lateness_int,
+            self.max_ts_int,
+        )
 
-        sink_str_r_w_tuple_list_dict = {}
-        for m_w_tuple_list in m_w_tuple_list_list:
-            sink_str_r_w_tuple_list_dict1 = built_tn.process({self.order_source_str: m_w_tuple_list})
-            for sink_str, r_w_tuple_list in sink_str_r_w_tuple_list_dict1.items():
-                sink_str_r_w_tuple_list_dict.setdefault(sink_str, [])
-                sink_str_r_w_tuple_list_dict[sink_str] += r_w_tuple_list
+        if late_r_list:
+            if split_batches:
+                split_batches[-1].extend(late_r_list)
+            else:
+                split_batches = [late_r_list]
 
-        ##
-        # sink_str_r_w_tuple_list_dict = built_tn.process({self.order_source_str: [(m, w)]})
-        r_w_tuple_list = sink_str_r_w_tuple_list_dict[self.sink_str]
-        r_w_tuple_list = [(r, w) for r, w in r_w_tuple_list if w != 0]
-        #
-        return r_w_tuple_list
+        self.max_ts_int = end_ts_int
+
+        output_r_list = []
+        for split_r_list in split_batches:
+            sink = tn.process({self.order_source_str: [(r, 1) for r in split_r_list]})
+            output_r_list += sink[self.sink_str]
+
+        return output_r_list
 
     def assert_output(self, actual_r_w_tuple_list, expected_r_w_tuple_list, print_boolean=False):
         def sort_key(r_w_tuple):

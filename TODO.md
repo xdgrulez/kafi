@@ -2,6 +2,8 @@
 
 ## Bugs
 
+* Mac: ._-Dateien ignorieren beim Verzeichnis auflisten (FS)
+
 * consume with offsets=... only works with a new consumer group
 
 ## Schema Registry
