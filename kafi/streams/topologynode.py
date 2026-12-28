@@ -988,6 +988,9 @@ class TopologyNode:
             size_int: window size
         Returns:
             ts -> list(end_ts) - function mapping timestamps to lists of window end timestamps"""
+        if size_int <= 0:
+            raise ValueError("size_int must be greater than zero")
+
         def _assign_fun(ts):
             end_ts_list = [(ts // size_int) * size_int + size_int]
             #
@@ -1004,10 +1007,20 @@ class TopologyNode:
             hop_int: hop size between windows; hop_int <= size_int
         Returns:
             ts -> list(end_ts) - function mapping timestamps to lists of window end timestamps"""
+        if size_int <= 0:
+            raise ValueError("size_int must be greater than zero")
+        if hop_int <= 0:
+            raise ValueError("hop_int must be greater than zero")
+        if hop_int > size_int:
+            raise ValueError("hop_int must not exceed size_int")
+
         def _assign_fun(ts):
             first_end_ts = (ts // hop_int) * hop_int + hop_int
             #
-            end_ts_list = [first_end_ts + i * hop_int for i in range(size_int // hop_int) if first_end_ts + i * hop_int >= size_int]
+            last_end_ts = ((ts + size_int) // hop_int) * hop_int
+            end_ts_list = [end_ts
+                           for end_ts in range(first_end_ts, last_end_ts + hop_int, hop_int)
+                           if end_ts >= size_int]
             #
             return end_ts_list
         #
@@ -1018,10 +1031,19 @@ class TopologyNode:
         """Get window end assignment function for cumulative windows of a given size and step size.
         
         Args:
-            size_int: window size
-            step_int: step size between windows
+            size_int: positive window size divisible by step_int
+            step_int: positive step size between windows
         Returns:
-            ts -> list(end_ts) - function mapping timestamps to lists of window end timestamps"""
+            ts -> list(end_ts) - function mapping timestamps to lists of window end timestamps
+        Raises:
+            ValueError: if either value is nonpositive or size_int is not divisible by step_int"""
+        if size_int <= 0:
+            raise ValueError("size_int must be greater than zero")
+        if step_int <= 0:
+            raise ValueError("step_int must be greater than zero")
+        if size_int % step_int:
+            raise ValueError("step_int must divide size_int evenly")
+
         def _assign_fun(ts):
             cumulative_start_ts = (ts // size_int) * size_int
             cumulative_end_ts = cumulative_start_ts + size_int
