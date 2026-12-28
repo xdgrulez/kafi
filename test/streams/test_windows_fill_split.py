@@ -2,67 +2,43 @@ import unittest
 
 from kafi.streams.topologynode import TopologyNode as Tn
 
-#
+def fill_empty_windows(records, start_ts, end_ts, ts_fun, assign_fun, step, filler_fun):
+    """Add one record for each uncovered window before the last event."""
+    records = list(records)
+    covered_ends = {
+        window_end
+        for record in records
+        for window_end in assign_fun(ts_fun(record))
+    }
 
-def fill_empty_windows(
-    r_list,
-    start_ts_int,
-    end_ts_int,
-    ts_fun,
-    assign_fun,
-    step_int,
-    filler_fun,
-    min_end_ts_int=None,
-    include_end_ts_bool=False,
-):
-    r_iterator = iter(r_list)
-    r = next(r_iterator, None)
-    covered_end_ts_set = set()
-    buffered_r_list = []
+    first_end = (start_ts // step + 1) * step
+    for window_end in range(first_end, end_ts, step):
+        if window_end not in covered_ends:
+            filler = filler_fun(window_end - step)
+            records.append(filler)
+            covered_ends.update(assign_fun(ts_fun(filler)))
 
-    while r is not None and ts_fun(r) < end_ts_int:
-        buffered_r_list.append(r)
-        covered_end_ts_set.update(assign_fun(ts_fun(r)))
-        r = next(r_iterator, None)
+    return sorted(records, key=ts_fun)
 
-    upper_end_ts = end_ts_int if include_end_ts_bool else end_ts_int - 1
-    first_end_ts = (start_ts_int // step_int) * step_int + step_int
 
-    for end_ts in range(first_end_ts, upper_end_ts + 1, step_int):
-        if min_end_ts_int is not None and end_ts < min_end_ts_int:
-            continue
-        if end_ts not in covered_end_ts_set:
-            filler = filler_fun(end_ts - step_int)
-            buffered_r_list.append(filler)
-            covered_end_ts_set.update(assign_fun(ts_fun(filler)))
+def split_for_expiry(records, ts_fun, expiry, anchor_ts=None):
+    """Split sorted records when the current batch reaches its expiry span."""
+    batches = []
+    batch = []
 
-    buffered_r_list.sort(key=ts_fun)
-    yield from buffered_r_list
+    for record in records:
+        ts = ts_fun(record)
+        if batch and ts - anchor_ts >= expiry:
+            batches.append(batch)
+            anchor_ts = ts_fun(batch[-1])
+            batch = []
+        if anchor_ts is None:
+            anchor_ts = ts
+        batch.append(record)
 
-    while r is not None:
-        yield r
-        r = next(r_iterator, None)
-
-def split_for_expiry(r_list, ts_fun, expiry_int, anchor_ts_int=None):
-    batch_r_list = []
-    batch_r_list_list = []
-
-    for r in r_list:
-        ts_int = ts_fun(r)
-        if anchor_ts_int is None:
-            anchor_ts_int = ts_int
-
-        if batch_r_list and ts_int - anchor_ts_int >= expiry_int:
-            batch_r_list_list.append(batch_r_list)
-            anchor_ts_int = ts_fun(batch_r_list[-1])
-            batch_r_list = [r]
-        else:
-            batch_r_list.append(r)
-
-    if batch_r_list:
-        batch_r_list_list.append(batch_r_list)
-
-    return batch_r_list_list
+    if batch:
+        batches.append(batch)
+    return batches
 
 class TestWindowsFillSplit(unittest.TestCase):
     def setUp(self):
@@ -275,58 +251,15 @@ class TestWindowsFillSplit(unittest.TestCase):
     #
 
     def process(self, tn, r_list, ts_fun, size_int, allowed_lateness_int):
-        print()
-
-        if not r_list:
-            return []
-
-        r_list.sort(key=ts_fun)
-        print(f"Input (sorted): {r_list}")
-        print()
-
-        start_ts_int = (
-            (self.max_ts_int // size_int) * size_int + size_int
-            if self.max_ts_int is not None
-            else ts_fun(r_list[0])
-        )
-        end_ts_int = ts_fun(r_list[-1])
-
-        late_r_list = [r for r in r_list if ts_fun(r) < start_ts_int]
-        on_time_r_list = [r for r in r_list if ts_fun(r) >= start_ts_int]
-
-        filler_fun = lambda ts: {"value": {"order_id": "", "customer_id": 0, "price": 0, "ts": ts}}
-        filled_r_list = list(
-            fill_empty_windows(on_time_r_list, start_ts_int, end_ts_int, ts_fun, assign_fun=Tn._assign_tumbling(size_int), step_int=size_int, filler_fun=filler_fun)
-        )
-        print(f"After filling: {filled_r_list}")
-        print()
-
-        split_batches = split_for_expiry(
-            filled_r_list,
+        return self._process(
+            tn,
+            r_list,
             ts_fun,
-            size_int + size_int + allowed_lateness_int,
-            self.max_ts_int,
+            size_int,
+            size_int,
+            allowed_lateness_int,
+            Tn._assign_tumbling(size_int),
         )
-        print(f"After splitting: {split_batches}")
-        print()
-
-        if late_r_list:
-            if split_batches:
-                split_batches[-1].extend(late_r_list)
-            else:
-                split_batches = [late_r_list]
-
-        self.max_ts_int = end_ts_int
-
-        output_r_list = []
-        for split_r_list in split_batches:
-            sink = tn.process({self.order_source_str: [(r, 1) for r in split_r_list]})
-            output_r_list += sink[self.sink_str]
-
-        print(f"Output: {output_r_list}")
-        print()
-
-        return output_r_list
 
     def assert_output(self, actual_r_w_tuple_list, expected_r_w_tuple_list, print_boolean=False):
         def sort_key(r_w_tuple):
@@ -376,42 +309,51 @@ class TestWindowsFillSplit(unittest.TestCase):
         return tn
 
     def process_hopping(self, tn, r_list, ts_fun, size_int, hop_int, allowed_lateness_int):
-        if not r_list:
+        return self._process(
+            tn,
+            r_list,
+            ts_fun,
+            size_int,
+            hop_int,
+            allowed_lateness_int,
+            Tn._assign_hopping(size_int, hop_int),
+        )
+
+    def _process(self, tn, records, ts_fun, window_size, step, allowed_lateness, assign_fun):
+        if not records:
             return []
-        r_list.sort(key=ts_fun)
-        start_ts_int = (
-            (self.max_ts_int // hop_int) * hop_int + hop_int
+
+        records = sorted(records, key=ts_fun)
+        first_ts = ts_fun(records[0])
+        end_ts = ts_fun(records[-1])
+        start_ts = (
+            (self.max_ts_int // step + 1) * step
             if self.max_ts_int is not None
-            else ts_fun(r_list[0])
+            else first_ts
         )
-        end_ts_int = ts_fun(r_list[-1])
-        late_r_list = [r for r in r_list if ts_fun(r) < start_ts_int]
-        on_time_r_list = [r for r in r_list if ts_fun(r) >= start_ts_int]
-        filler_fun = lambda ts: {"value": {"order_id": "", "customer_id": 0, "price": 0, "ts": ts}}
-        filled_r_list = list(
-            fill_empty_windows(
-                on_time_r_list,
-                start_ts_int,
-                end_ts_int,
-                ts_fun,
-                assign_fun=Tn._assign_hopping(size_int, hop_int),
-                step_int=hop_int,
-                filler_fun=filler_fun,
-            )
+
+        late_records = [record for record in records if ts_fun(record) < start_ts]
+        on_time_records = [record for record in records if ts_fun(record) >= start_ts]
+        filler_fun = lambda ts: self._order("", 0, 0, ts)
+        filled_records = fill_empty_windows(
+            on_time_records, start_ts, end_ts, ts_fun, assign_fun, step, filler_fun
         )
-        split_batches = split_for_expiry(
-            filled_r_list, ts_fun, size_int + size_int + allowed_lateness_int, self.max_ts_int
+        batches = split_for_expiry(
+            filled_records, ts_fun, 2 * window_size + allowed_lateness, self.max_ts_int
         )
-        if late_r_list:
-            if split_batches:
-                split_batches[-1].extend(late_r_list)
+
+        if late_records:
+            if batches:
+                batches[-1].extend(late_records)
             else:
-                split_batches = [late_r_list]
-        self.max_ts_int = end_ts_int
-        out = []
-        for batch in split_batches:
-            out += tn.process({self.order_source_str: [(r, 1) for r in batch]})[self.sink_str]
-        return out
+                batches = [late_records]
+
+        self.max_ts_int = end_ts
+        output = []
+        for batch in batches:
+            source = {self.order_source_str: [(record, 1) for record in batch]}
+            output.extend(tn.process(source)[self.sink_str])
+        return output
 
     def test_hopping_warm_up_below_size_no_output(self):
         # Randfall: ts < size_int liefert in _assign_hopping [] -> kein Trigger/Filler-Leck.
