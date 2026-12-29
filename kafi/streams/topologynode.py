@@ -1065,6 +1065,9 @@ class TopologyNode:
             size_int: window size
         Returns:
             ts -> list(end_ts) - function mapping timestamps to lists of window end timestamps"""
+        if size_int <= 0:
+            raise ValueError("size_int must be greater than zero")
+
         def _assign_fun(ts):
             end_ts_list = [ts + size_int]
             #
@@ -1074,22 +1077,26 @@ class TopologyNode:
 
     @staticmethod
     def _assign_session(max_session_int):
-        """Get window end assignment function for session windows of a given maximum session size.
+        """Get the expiry grid used to retain records for session windows.
         
         Args:
-            max_session_int: maximum session size
+            max_session_int: maximum interval used for session-state retention
         Returns:
             ts -> list(end_ts) - function mapping timestamps to lists of window end timestamps"""
-        def _assign_fun(ts):
-            end_ts_list = [(ts // max_session_int) * max_session_int + max_session_int]
-            #
-            return end_ts_list
-        #
-        return _assign_fun
+        return TopologyNode._assign_tumbling(max_session_int)
 
     ###
     # Timw Windows - Expiry
     ###
+
+    def _expire_assigned_windows(self, ts_fun, assign_fun, allowed_lateness_int,
+                                 retention_buffer_int=0, **kwargs):
+        """Expire records after their latest assigned end and retention buffer."""
+        return self.expire(
+            ts_fun,
+            lambda ts: max(assign_fun(ts)) + retention_buffer_int + allowed_lateness_int,
+            **kwargs,
+        )
 
     def expire_tumbling(self, ts_fun, size_int, allowed_lateness_int=0, **kwargs):
         """Expire records once past their tumbling window.
@@ -1101,15 +1108,13 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
-        _assign_fun = TopologyNode._assign_tumbling(size_int)
-        #
-        buffer_int = size_int
-        #
-        tn = self.expire(ts_fun,
-                        lambda ts: max(_assign_fun(ts)) + buffer_int + allowed_lateness_int,
-                         **kwargs)
-        #
-        return tn
+        return self._expire_assigned_windows(
+            ts_fun,
+            TopologyNode._assign_tumbling(size_int),
+            allowed_lateness_int,
+            retention_buffer_int=size_int,
+            **kwargs,
+        )
 
     def expire_hopping(self, ts_fun, size_int, hop_int, allowed_lateness_int=0, **kwargs):
         """Expire records once past their latest hopping window.
@@ -1122,15 +1127,13 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
-        _assign_fun = TopologyNode._assign_hopping(size_int, hop_int)
-        #
-        buffer_int = size_int
-        #
-        tn = self.expire(ts_fun,
-                         lambda ts: max(_assign_fun(ts)) + buffer_int + allowed_lateness_int,
-                         **kwargs)
-        #
-        return tn
+        return self._expire_assigned_windows(
+            ts_fun,
+            TopologyNode._assign_hopping(size_int, hop_int),
+            allowed_lateness_int,
+            retention_buffer_int=size_int,
+            **kwargs,
+        )
 
     def expire_cumulative(self, ts_fun, size_int, step_int, allowed_lateness_int=0, **kwargs):
         """Expire records once past their cumulative window.
@@ -1143,18 +1146,16 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
-        _assign_fun = TopologyNode._assign_cumulative(size_int, step_int)
-        #
-        buffer_int = size_int
-        #
-        tn = self.expire(ts_fun,
-                         lambda ts: max(_assign_fun(ts)) + buffer_int + allowed_lateness_int,
-                         **kwargs)
-        #
-        return tn
+        return self._expire_assigned_windows(
+            ts_fun,
+            TopologyNode._assign_cumulative(size_int, step_int),
+            allowed_lateness_int,
+            retention_buffer_int=size_int,
+            **kwargs,
+        )
 
     
-    def expire_sliding(self, ts_fun, size_int, allowed_lateness_int, **kwargs):
+    def expire_sliding(self, ts_fun, size_int, allowed_lateness_int=0, **kwargs):
         """Expire records once past their own sliding window.
         
         Args:
@@ -1164,13 +1165,12 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
-        _assign_fun = TopologyNode._assign_sliding(size_int)
-        #
-        tn = self.expire(ts_fun,
-                         lambda ts: max(_assign_fun(ts)) + allowed_lateness_int,
-                         **kwargs)
-        #
-        return tn
+        return self._expire_assigned_windows(
+            ts_fun,
+            TopologyNode._assign_sliding(size_int),
+            allowed_lateness_int,
+            **kwargs,
+        )
 
     def expire_session(self, ts_fun, max_session_int, allowed_lateness_int=0, **kwargs):
         """Expire records once past their session boundary.
@@ -1182,13 +1182,12 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
-        _assign_fun = TopologyNode._assign_session(max_session_int)
-        #
-        tn = self.expire(ts_fun,
-                         lambda ts: max(_assign_fun(ts)) + allowed_lateness_int,
-                         **kwargs)
-        #
-        return tn
+        return self._expire_assigned_windows(
+            ts_fun,
+            TopologyNode._assign_session(max_session_int),
+            allowed_lateness_int,
+            **kwargs,
+        )
 
     ###
     # Time Windows - Group By + Agg
@@ -1222,86 +1221,17 @@ class TopologyNode:
         )
         #
         return tn
-    
-    def _group_by_agg_tumbling(self, ts_fun, size_int, key_fun, agg_fun, agg_initial_any, project_fun, **kwargs):
-        """Aggregate per key over tumbling windows.
-        
-        Args:
-            ts_fun: r -> ts - get timestamp function
-            size_int: window size
-            key_fun: r -> key_any - grouping key function
-            agg_fun: (agg any, r_any) -> agg_any - aggregate function
-            agg_initial_any: initial aggregate
-            project_fun: agg_r -> r - projection function
-            **kwargs: passed through to the underlying node(s)
-        Returns:
-            tn: the newly created topology node of the operator"""
-        tn = (
-            self
-            .__group_by_agg_aligned(ts_fun,
-                                    TopologyNode._assign_tumbling(size_int),
-                                    key_fun,
-                                    agg_fun,
-                                    agg_initial_any,
-                                    project_fun,
-                                    **kwargs)
-        )
-        #
-        return tn
 
-    def _group_by_agg_hopping(self, ts_fun, size_int, hop_int, key_fun, agg_fun, agg_initial_any, project_fun, **kwargs):
-        """Aggregate per key over hopping windows.
-        
-        Args:
-            ts_fun: r -> ts - get timestamp function
-            size_int: window size
-            hop_int: hop size between windows, hop_int <= size_int
-            key_fun: r -> key_any - grouping key function
-            agg_fun: (agg any, r_any) -> agg_any - aggregate function
-            agg_initial_any: initial aggregate
-            project_fun: agg_r -> r - projection function
-            **kwargs: passed through to the underlying node(s)
-        Returns:
-            tn: the newly created topology node of the operator"""
-        tn = (
-            self
-            .__group_by_agg_aligned(ts_fun,
-                                    TopologyNode._assign_hopping(size_int, hop_int),
-                                    key_fun,
-                                    agg_fun,
-                                    agg_initial_any,
-                                    project_fun,
-                                    **kwargs)
+    def _group_by_agg_aligned_triggered(self, ts_fun, assign_fun, key_fun, agg_fun,
+                                        agg_initial_any, project_fun, trigger_fun,
+                                        trigger_project_fun, positive_only_bool, **kwargs):
+        """Build and trigger one of the fixed-grid window aggregations."""
+        aggregate_tn = self.__group_by_agg_aligned(
+            ts_fun, assign_fun, key_fun, agg_fun, agg_initial_any, project_fun, **kwargs
         )
-        #
-        return tn
-
-    def _group_by_agg_cumulative(self, ts_fun, size_int, step_int, key_fun, agg_fun, agg_initial_any, project_fun, **kwargs):
-        """Aggregate per key over cumulative windows.
-        
-        Args:
-            ts_fun: r -> ts - get timestamp function
-            size_int: window size
-            step_int: step size between windows
-            key_fun: r -> key_any - grouping key function
-            agg_fun: (agg any, r_any) -> agg_any - aggregate function
-            agg_initial_any: initial aggregate
-            project_fun: agg_r -> r - projection function
-            **kwargs: passed through to the underlying node(s)
-        Returns:
-            tn: the newly created topology node of the operator"""
-        tn = (
-            self
-            .__group_by_agg_aligned(ts_fun,
-                                    TopologyNode._assign_cumulative(size_int, step_int),
-                                    key_fun,
-                                    agg_fun,
-                                    agg_initial_any,
-                                    project_fun,
-                                    **kwargs)
+        return aggregate_tn._trigger(
+            self, ts_fun, trigger_fun, trigger_project_fun, positive_only_bool, **kwargs
         )
-        #
-        return tn
 
     #
 
@@ -1318,6 +1248,9 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
+        if size_int <= 0:
+            raise ValueError("size_int must be greater than zero")
+
         def insert_record(agg_r, r):
             ts = ts_fun(r)
             r_list = agg_r["candidates"]
@@ -1482,25 +1415,18 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
-        group_by_agg_tn = (
-            self
-            ._group_by_agg_tumbling(ts_fun,
-                                    size_int,
-                                    key_fun,
-                                    agg_fun,
-                                    agg_initial_any,
-                                    project_fun,
-                                    **kwargs)
+        return self._group_by_agg_aligned_triggered(
+            ts_fun,
+            TopologyNode._assign_tumbling(size_int),
+            key_fun,
+            agg_fun,
+            agg_initial_any,
+            project_fun,
+            trigger_fun,
+            trigger_project_fun,
+            trigger_positive_only_bool,
+            **kwargs,
         )
-        #
-        trigger_tn = group_by_agg_tn._trigger(self,
-                                              ts_fun,
-                                              trigger_fun,
-                                              trigger_project_fun,
-                                              trigger_positive_only_bool,
-                                              **kwargs)
-        #
-        return trigger_tn
 
     #
 
@@ -1521,26 +1447,18 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
-        group_by_agg_tn = (
-            self
-            ._group_by_agg_hopping(ts_fun,
-                                   size_int,
-                                   hop_int,
-                                   key_fun,
-                                   agg_fun,
-                                   agg_initial_any,
-                                   project_fun,
-                                   **kwargs)
+        return self._group_by_agg_aligned_triggered(
+            ts_fun,
+            TopologyNode._assign_hopping(size_int, hop_int),
+            key_fun,
+            agg_fun,
+            agg_initial_any,
+            project_fun,
+            trigger_fun,
+            trigger_project_fun,
+            trigger_positive_only_bool,
+            **kwargs,
         )
-        #
-        trigger_tn = group_by_agg_tn._trigger(self,
-                                              ts_fun,
-                                              trigger_fun,
-                                              trigger_project_fun,
-                                              trigger_positive_only_bool,
-                                              **kwargs)
-        #
-        return trigger_tn
 
     #
 
@@ -1561,31 +1479,26 @@ class TopologyNode:
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
-        group_by_agg_tn = (
-            self
-            ._group_by_agg_cumulative(ts_fun,
-                                      size_int,
-                                      step_int,
-                                      key_fun,
-                                      agg_fun,
-                                      agg_initial_any,
-                                      project_fun,
-                                      **kwargs)
+        return self._group_by_agg_aligned_triggered(
+            ts_fun,
+            TopologyNode._assign_cumulative(size_int, step_int),
+            key_fun,
+            agg_fun,
+            agg_initial_any,
+            project_fun,
+            trigger_fun,
+            trigger_project_fun,
+            trigger_positive_only_bool,
+            **kwargs,
         )
-        #
-        trigger_tn = group_by_agg_tn._trigger(self,
-                                              ts_fun,
-                                              trigger_fun,
-                                              trigger_project_fun,
-                                              trigger_positive_only_bool,
-                                              **kwargs)
-        #
-        return trigger_tn
 
     #
 
     def group_by_agg_sliding(self, ts_fun, size_int, key_fun, agg_fun, agg_initial_any, project_fun, trigger_project_fun=lambda r_end_ts_tuple: {**r_end_ts_tuple[0], "window_end": r_end_ts_tuple[1]}, trigger_positive_only_bool=True, **kwargs):
-        """Sliding window aggregation; emitted once each window closes or using a custom trigger function.
+        """Maintain overlapping windows starting at each observed event timestamp.
+
+        Emit aggregate updates as records arrive; the window end is included in
+        each output, but this operator does not wait for that end to pass.
         
         Args:
             ts_fun: r -> ts - get timestamp function
@@ -1594,8 +1507,7 @@ class TopologyNode:
             agg_fun: (agg_r, r) -> agg_r - aggregate function
             agg_initial_any: initial aggregate
             project_fun: key_any, agg_r -> r - group_by_agg projection function
-            trigger_fun: ((r, end ts), latest ts) -> bool, predicate to trigger the emission of a window (default: lambda r_end_ts_tuple, latest_ts: latest_ts >= r_end_ts_tuple[1])
-            trigger_project_fun: (r, end_ts) -> trigger projection function (default: lambda r_end_ts_tuple: {**r_end_ts_tuple[0], "window_end": r_end_ts_tuple[1]})
+            trigger_project_fun: (r, end_ts) -> output projection function
             positive_only_bool: if True, suppress retractions (w <= 0) from the output (default: True)
             **kwargs: passed through to the underlying node(s)
         Returns:
@@ -1620,8 +1532,7 @@ class TopologyNode:
         
         Args:
             ts_fun: r -> ts - get timestamp function
-            size_int: window size
-            gap_int: gap size
+            gap_int: maximum gap between events in the same session
             key_fun: r -> key_any - grouping key function
             agg_fun: (agg_r, r) -> agg_r - aggregate function
             agg_initial_any: initial aggregate

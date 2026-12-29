@@ -2,15 +2,16 @@
 
 Each topology call receives one batch, and calls are applied in arrival order.
 Records within a batch are one unordered delta and are sorted here only to make
-filler generation deterministic. Window tests use neutral fillers to represent
-uncovered windows. A topology that only uses expiry needs no window fillers:
-later real timestamps advance its event-time maximum.
+filler generation deterministic. Aligned windows use neutral fillers for
+uncovered windows; sliding and session windows use isolated progress markers at
+their own close boundaries. Expiry-only topologies need no fillers because
+later real timestamps advance event time.
 
 The helper's internal split interval is fixed and does not depend on allowed
 lateness. The topology uses allowed lateness to decide how long late records
-can still affect retained state; call order remains significant. Fillers are
-added only for uncovered windows visible in the current event-time range, so
-their number may vary with the outer batch boundaries.
+can still affect retained state; call order remains significant. Filler and
+marker timestamps depend on window boundaries and observed event time, never on
+allowed lateness.
 """
 
 import unittest
@@ -18,11 +19,12 @@ import unittest
 from kafi.streams.topologynode import TopologyNode as Tn
 
 def fill_empty_windows(records, start_ts, end_ts, ts_fun, assign_fun, step, filler_fun):
-    """Fill uncovered window ends between the start and this batch's max time.
+    """Fill uncovered window ends in an already sorted batch.
 
     A filler is timestamped at the beginning of its window. Updating coverage
     after each filler matters for hopping windows, where one record may cover
-    several overlapping windows.
+    several overlapping windows. The final merge keeps timestamp order without
+    sorting the records a second time.
     """
     records = list(records)
     covered_ends = {
@@ -32,13 +34,109 @@ def fill_empty_windows(records, start_ts, end_ts, ts_fun, assign_fun, step, fill
     }
 
     first_end = (start_ts // step + 1) * step
+    fillers = []
     for window_end in range(first_end, end_ts, step):
         if window_end not in covered_ends:
             filler = filler_fun(window_end - step)
-            records.append(filler)
+            fillers.append(filler)
             covered_ends.update(assign_fun(ts_fun(filler)))
 
-    return sorted(records, key=ts_fun)
+    merged_records = []
+    filler_index = 0
+    for record in records:
+        while filler_index < len(fillers) and ts_fun(fillers[filler_index]) < ts_fun(record):
+            merged_records.append(fillers[filler_index])
+            filler_index += 1
+        merged_records.append(record)
+    merged_records.extend(fillers[filler_index:])
+    return merged_records
+
+
+def fill_sliding_windows(records, ts_fun, size, pending_ends, watermark, filler_fun):
+    """Advance sliding-window ends when real input reaches them.
+
+    Sliding windows start at real event timestamps, so there are no empty grid
+    windows to create. A marker closes a known window only after a real record
+    reaches its end; it never advances beyond observed event time.
+    """
+    records = list(records)
+    output = []
+    watermark = float("-inf") if watermark is None else watermark
+    pending = set(pending_ends)
+
+    index = 0
+    while index < len(records):
+        ts = ts_fun(records[index])
+        end = index + 1
+        while end < len(records) and ts_fun(records[end]) == ts:
+            end += 1
+
+        due_ends = sorted(window_end for window_end in pending if window_end < ts)
+        output.extend(filler_fun(window_end) for window_end in due_ends)
+        pending.difference_update(due_ends)
+
+        same_time_records = records[index:end]
+        output.extend(same_time_records)
+        for record in same_time_records:
+            window_end = ts_fun(record) + size
+            if window_end > watermark:
+                pending.add(window_end)
+
+        # At an exact boundary, records at that timestamp belong before the
+        # marker, so a boundary event can still extend its window.
+        due_ends = sorted(window_end for window_end in pending if window_end == ts)
+        output.extend(filler_fun(window_end) for window_end in due_ends)
+        pending.difference_update(due_ends)
+        index = end
+
+    pending_ends.clear()
+    pending_ends.update(pending)
+    return output
+
+
+def fill_session_windows(records, ts_fun, gap, key_fun, pending_ends, watermark, filler_fun):
+    """Advance session ends at their gap boundary, without lateness-based fills."""
+    records = list(records)
+    output = []
+    watermark = float("-inf") if watermark is None else watermark
+    pending = dict(pending_ends)
+
+    index = 0
+    while index < len(records):
+        ts = ts_fun(records[index])
+        end = index + 1
+        while end < len(records) and ts_fun(records[end]) == ts:
+            end += 1
+
+        due_keys = [key for key, session_end in pending.items() if session_end < ts]
+        due_ends = sorted({pending[key] for key in due_keys})
+        output.extend(filler_fun(session_end) for session_end in due_ends)
+        for key in due_keys:
+            del pending[key]
+
+        same_time_records = records[index:end]
+        output.extend(same_time_records)
+        for record in same_time_records:
+            key = key_fun(record)
+            session_end = ts + gap
+            previous_end = pending.get(key)
+            if previous_end is not None:
+                session_end = max(session_end, previous_end)
+            if session_end > watermark:
+                pending[key] = session_end
+
+        # A record exactly at the gap boundary still belongs to that session;
+        # process all real records at this timestamp before its close marker.
+        due_keys = [key for key, session_end in pending.items() if session_end == ts]
+        if due_keys:
+            output.append(filler_fun(ts))
+            for key in due_keys:
+                del pending[key]
+        index = end
+
+    pending_ends.clear()
+    pending_ends.update(pending)
+    return output
 
 
 def split_by_time_gap(records, ts_fun, max_time_gap, anchor_ts=None):
@@ -71,6 +169,8 @@ class TestWindowsFillSplit(unittest.TestCase):
         self.sink_str = "sink"
         # Highest timestamp observed across calls; late input must not move it back.
         self.max_ts_int = None
+        self.pending_sliding_ends = set()
+        self.pending_session_ends = {}
 
     def _order(self, order_id, customer_id, price, ts):
         return {"value": {"order_id": order_id, "customer_id": customer_id, "price": price, "ts": ts}}
@@ -135,6 +235,276 @@ class TestWindowsFillSplit(unittest.TestCase):
             [],
         )
 
+    def get_topology_expiry_only(self, ts_fun, expiry_int):
+        """Build a source -> expiry -> sink topology without windows or aggregation."""
+        order_source_tn = Tn.source(self.order_source_str)
+        order_source_tn.to_zSet(Tn._from_records)
+        sink_tn = order_source_tn.expire(
+            ts_fun,
+            lambda ts: ts + expiry_int,
+        ).sink(self.sink_str)
+        tn = Tn.build(sink_tn)
+        tn.from_zSet(Tn._to_records)
+        return tn
+
+    def get_topology_sliding(self, ts_fun, size_int, allowed_lateness_int):
+        order_source_tn = Tn.source(self.order_source_str)
+        order_source_tn.to_zSet(Tn._from_records)
+        order_tn = (
+            order_source_tn
+            .expire_sliding(ts_fun, size_int, allowed_lateness_int)
+            .map(lambda r: {
+                "customer_id": r["value"]["customer_id"],
+                "price": r["value"]["price"],
+                "ts": r["value"]["ts"],
+                "is_filler": r["value"]["order_id"] == "",
+            })
+            .distinct()
+        )
+        sink_tn = order_tn.group_by_agg_sliding(
+            ts_fun=lambda r: r["ts"],
+            size_int=size_int,
+            key_fun=lambda r: ("filler",) if r["is_filler"] else ("customer", r["customer_id"]),
+            agg_fun=lambda agg_r, r: agg_r if r["is_filler"] else {
+                "orders": agg_r["orders"] + 1,
+                "total_price": agg_r["total_price"] + r["price"],
+                "last_ts": max(agg_r["last_ts"], r["ts"]),
+            },
+            agg_initial_any={"orders": 0, "total_price": 0, "last_ts": 0},
+            project_fun=lambda key, agg_r: {
+                "customer_id": key[1] if key[0] == "customer" else None,
+                "orders": agg_r["orders"],
+                "total_price": agg_r["total_price"],
+                "last_ts": agg_r["last_ts"],
+                "is_filler": key[0] == "filler",
+            },
+            trigger_positive_only_bool=False,
+        ).filter(lambda r: not r["is_filler"]).sink(self.sink_str)
+        tn = Tn.build(sink_tn)
+        tn.from_zSet(Tn._to_records)
+        return tn
+
+    def get_topology_session(self, ts_fun, gap_int, max_session_int, allowed_lateness_int):
+        order_source_tn = Tn.source(self.order_source_str)
+        order_source_tn.to_zSet(Tn._from_records)
+        order_tn = (
+            order_source_tn
+            .expire_session(ts_fun, max_session_int, allowed_lateness_int)
+            .map(lambda r: {
+                "customer_id": r["value"]["customer_id"],
+                "price": r["value"]["price"],
+                "ts": r["value"]["ts"],
+                "is_filler": r["value"]["order_id"] == "",
+            })
+            .distinct()
+        )
+        sink_tn = order_tn.group_by_agg_session(
+            ts_fun=lambda r: r["ts"],
+            gap_int=gap_int,
+            key_fun=lambda r: ("filler",) if r["is_filler"] else ("customer", r["customer_id"]),
+            agg_fun=lambda agg_r, r: agg_r if r["is_filler"] else {
+                "orders": agg_r["orders"] + 1,
+                "total_price": agg_r["total_price"] + r["price"],
+                "last_ts": max(agg_r["last_ts"], r["ts"]),
+            },
+            agg_initial_any={"orders": 0, "total_price": 0, "last_ts": 0},
+            project_fun=lambda key, agg_r: {
+                "customer_id": key[1] if key[0] == "customer" else None,
+                "orders": agg_r["orders"],
+                "total_price": agg_r["total_price"],
+                "last_ts": agg_r["last_ts"],
+                "is_filler": key[0] == "filler",
+            },
+            trigger_positive_only_bool=False,
+        ).filter(lambda r: not r["is_filler"]).sink(self.sink_str)
+        tn = Tn.build(sink_tn)
+        tn.from_zSet(Tn._to_records)
+        return tn
+
+    def test_expiry_only_processing_skips_fill_and_ignores_batch_size(self):
+        ts_fun = lambda r: r["value"]["ts"]
+        records = [self._order(str(ts), 1, ts, ts) for ts in (1, 4, 12, 19, 40, 41)]
+
+        def process_in_batches(batch_size):
+            case = TestWindowsFillSplit()
+            case.setUp()
+            topology = case.get_topology_expiry_only(ts_fun, expiry_int=15)
+            output = []
+            for start in range(0, len(records), batch_size):
+                output.extend(
+                    case.process_expiry_only(
+                        topology,
+                        records[start:start + batch_size],
+                        ts_fun,
+                        expiry_int=15,
+                    )
+                )
+
+            net_weight_by_order_id = {}
+            for record, weight in output:
+                order_id = record["value"]["order_id"]
+                self.assertNotEqual(order_id, "")  # Empty IDs are only used by window fillers.
+                net_weight_by_order_id[order_id] = net_weight_by_order_id.get(order_id, 0) + weight
+            return {order_id: weight for order_id, weight in net_weight_by_order_id.items() if weight}
+
+        expected = {"40": 1, "41": 1}
+        for batch_size in (1, 2, len(records)):
+            with self.subTest(batch_size=batch_size):
+                self.assertEqual(process_in_batches(batch_size), expected)
+
+    def test_sliding_fill_closes_reached_windows_independent_of_batch_size(self):
+        ts_fun = lambda r: r["value"]["ts"]
+        records = [self._order(str(ts), ts, 10, ts) for ts in (1, 4, 12, 19, 40, 41)]
+
+        def process_in_batches(batch_size):
+            case = TestWindowsFillSplit()
+            case.setUp()
+            topology = case.get_topology_sliding(ts_fun, size_int=10, allowed_lateness_int=0)
+            output = []
+            for start in range(0, len(records), batch_size):
+                output.extend(
+                    case.process_sliding(
+                        topology,
+                        records[start:start + batch_size],
+                        ts_fun,
+                        size_int=10,
+                        _allowed_lateness_int=0,
+                    )
+                )
+
+            net_weight_by_customer = {}
+            for record, weight in output:
+                customer_id = record["customer_id"]
+                net_weight_by_customer[customer_id] = net_weight_by_customer.get(customer_id, 0) + weight
+            return {customer_id: weight for customer_id, weight in net_weight_by_customer.items() if weight}
+
+        for batch_size in (1, 2, len(records)):
+            with self.subTest(batch_size=batch_size):
+                self.assertEqual(process_in_batches(batch_size), {40: 1, 41: 1})
+
+    def test_session_fill_closes_gapped_sessions_independent_of_batch_size(self):
+        ts_fun = lambda r: r["value"]["ts"]
+        records = [
+            self._order(str(ts), customer_id, ts, ts)
+            for ts, customer_id in ((1, 1), (4, 1), (12, 2), (19, 3), (40, 4), (41, 4))
+        ]
+
+        def process_in_batches(batch_size):
+            case = TestWindowsFillSplit()
+            case.setUp()
+            topology = case.get_topology_session(
+                ts_fun,
+                gap_int=5,
+                max_session_int=100,
+                allowed_lateness_int=0,
+            )
+            output = []
+            for start in range(0, len(records), batch_size):
+                output.extend(
+                    case.process_session(
+                        topology,
+                        records[start:start + batch_size],
+                        ts_fun,
+                        gap_int=5,
+                        _allowed_lateness_int=0,
+                    )
+                )
+            net_weight_by_window = {}
+            for record, weight in output:
+                key = (record["customer_id"], record["window_end"])
+                net_weight_by_window[key] = net_weight_by_window.get(key, 0) + weight
+            return {key: weight for key, weight in net_weight_by_window.items() if weight}
+
+        expected = {(1, 9): 1, (2, 17): 1, (3, 24): 1}
+        for batch_size in (1, 2, len(records)):
+            with self.subTest(batch_size=batch_size):
+                self.assertEqual(process_in_batches(batch_size), expected)
+
+    def test_session_event_on_gap_boundary_stays_in_the_session(self):
+        ts_fun = lambda r: r["value"]["ts"]
+        records = [
+            self._order("first", 1, 1, 1),
+            self._order("boundary", 1, 6, 6),
+            self._order("advance", 2, 12, 12),
+        ]
+
+        for batch_size in (1, 2, len(records)):
+            with self.subTest(batch_size=batch_size):
+                case = TestWindowsFillSplit()
+                case.setUp()
+                topology = case.get_topology_session(ts_fun, 5, 100, 0)
+                output = []
+                for start in range(0, len(records), batch_size):
+                    output.extend(
+                        case.process_session(
+                            topology,
+                            records[start:start + batch_size],
+                            ts_fun,
+                            gap_int=5,
+                            _allowed_lateness_int=0,
+                        )
+                    )
+                self.assertEqual(
+                    {(record["customer_id"], record["window_end"]): weight
+                     for record, weight in output if weight > 0},
+                    {(1, 11): 1},
+                )
+
+    def test_sliding_fill_schedule_does_not_depend_on_allowed_lateness(self):
+        ts_fun = lambda r: r["value"]["ts"]
+        records = [self._order(str(ts), ts, 10, ts) for ts in (1, 4, 12, 19)]
+        pending_by_lateness = []
+
+        for allowed_lateness in (0, 100):
+            case = TestWindowsFillSplit()
+            case.setUp()
+            topology = case.get_topology_sliding(ts_fun, size_int=10, allowed_lateness_int=allowed_lateness)
+            for record in records:
+                case.process_sliding(topology, [record], ts_fun, size_int=10,
+                                     _allowed_lateness_int=allowed_lateness)
+            pending_by_lateness.append(case.pending_sliding_ends)
+
+        self.assertEqual(pending_by_lateness, [{22, 29}, {22, 29}])
+
+    def test_sliding_and_session_lateness_only_changes_late_record_acceptance(self):
+        ts_fun = lambda r: r["value"]["ts"]
+        prior_records = [
+            self._order(str(ts), customer_id, ts, ts)
+            for ts, customer_id in ((1, 1), (20, 2), (41, 3))
+        ]
+        late_record = self._order("late", 99, 99, 12)
+
+        for window_type in ("sliding", "session"):
+            accepted_by_lateness = []
+            fill_state_by_lateness = []
+            for allowed_lateness in (0, 30):
+                case = TestWindowsFillSplit()
+                case.setUp()
+                if window_type == "sliding":
+                    topology = case.get_topology_sliding(ts_fun, 10, allowed_lateness)
+                    process = lambda batch: case.process_sliding(
+                        topology, batch, ts_fun, 10, allowed_lateness
+                    )
+                else:
+                    topology = case.get_topology_session(ts_fun, 5, 10, allowed_lateness)
+                    process = lambda batch: case.process_session(
+                        topology, batch, ts_fun, 5, allowed_lateness
+                    )
+
+                for record in prior_records:
+                    process([record])
+                fill_state_by_lateness.append(
+                    (set(case.pending_sliding_ends), dict(case.pending_session_ends))
+                )
+                late_output = process([late_record])
+                accepted_by_lateness.append(
+                    any(record["customer_id"] == 99 and weight > 0 for record, weight in late_output)
+                )
+
+            with self.subTest(window_type=window_type):
+                self.assertEqual(accepted_by_lateness, [False, True])
+                self.assertEqual(fill_state_by_lateness[0], fill_state_by_lateness[1])
+
     def test_process_helper_keeps_max_timestamp_when_batch_is_late(self):
         ts_fun = lambda r: r["value"]["ts"]
         tn = self.get_topology_tumbling(ts_fun, 10, 0)
@@ -165,6 +535,14 @@ class TestWindowsFillSplit(unittest.TestCase):
             with self.subTest(size_int=size_int):
                 with self.assertRaises(ValueError):
                     Tn._assign_tumbling(size_int)
+
+    def test_sliding_and_session_retention_reject_nonpositive_sizes(self):
+        for size_int in (0, -10):
+            with self.subTest(size_int=size_int):
+                with self.assertRaises(ValueError):
+                    Tn._assign_sliding(size_int)
+                with self.assertRaises(ValueError):
+                    Tn._assign_session(size_int)
 
     def test_tumbling_identical_records_count_once(self):
         ts_fun = lambda r: r["value"]["ts"]
@@ -569,9 +947,9 @@ class TestWindowsFillSplit(unittest.TestCase):
             tn,
             r_list,
             ts_fun,
-            size_int,
-            size_int,
-            Tn._assign_tumbling(size_int),
+            split_interval=2 * size_int,
+            fill_step=size_int,
+            assign_fun=Tn._assign_tumbling(size_int),
         )
 
     def assert_output(self, actual_r_w_tuple_list, expected_r_w_tuple_list, print_boolean=False):
@@ -654,9 +1032,9 @@ class TestWindowsFillSplit(unittest.TestCase):
             tn,
             r_list,
             ts_fun,
-            size_int,
-            hop_int,
-            Tn._assign_hopping(size_int, hop_int),
+            split_interval=2 * size_int,
+            fill_step=hop_int,
+            assign_fun=Tn._assign_hopping(size_int, hop_int),
         )
 
     def process_cumulative(self, tn, r_list, ts_fun, size_int, step_int, _allowed_lateness_int):
@@ -664,12 +1042,58 @@ class TestWindowsFillSplit(unittest.TestCase):
             tn,
             r_list,
             ts_fun,
-            size_int,
-            step_int,
-            Tn._assign_cumulative(size_int, step_int),
+            split_interval=2 * size_int,
+            fill_step=step_int,
+            assign_fun=Tn._assign_cumulative(size_int, step_int),
         )
 
-    def _process(self, tn, records, ts_fun, window_size, step, assign_fun):
+    def process_sliding(self, tn, records, ts_fun, size_int, _allowed_lateness_int):
+        # Retention uses lateness; the window-close schedule depends only on size.
+        filler_fun = lambda ts: self._order("", "__filler__", 0, ts)
+        return self._process(
+            tn,
+            records,
+            ts_fun,
+            split_interval=2 * size_int,
+            fill_fun=lambda sorted_records: fill_sliding_windows(
+                sorted_records,
+                ts_fun,
+                size_int,
+                self.pending_sliding_ends,
+                self.max_ts_int,
+                filler_fun,
+            ),
+        )
+
+    def process_session(self, tn, records, ts_fun, gap_int, _allowed_lateness_int):
+        # A session closes after its gap; lateness only controls retained state.
+        filler_fun = lambda ts: self._order("", "__filler__", 0, ts)
+        return self._process(
+            tn,
+            records,
+            ts_fun,
+            split_interval=2 * gap_int,
+            fill_fun=lambda sorted_records: fill_session_windows(
+                sorted_records,
+                ts_fun,
+                gap_int,
+                key_fun=lambda r: r["value"]["customer_id"],
+                pending_ends=self.pending_session_ends,
+                watermark=self.max_ts_int,
+                filler_fun=filler_fun,
+            ),
+        )
+
+    def process_expiry_only(self, tn, records, ts_fun, expiry_int):
+        """Sort and split real records; expiry needs no window fillers."""
+        return self._process(
+            tn,
+            records,
+            ts_fun,
+            split_interval=expiry_int,
+        )
+
+    def _process(self, tn, records, ts_fun, split_interval, fill_step=None, assign_fun=None, fill_fun=None):
         if not records:
             return []
 
@@ -678,31 +1102,31 @@ class TestWindowsFillSplit(unittest.TestCase):
         first_ts = ts_fun(records[0])
         end_ts = ts_fun(records[-1])
 
-        # Begin after the last aligned step seen so far. At startup, the first
-        # observed timestamp is the only available lower bound for filling.
-        if self.max_ts_int is None:
-            start_ts = first_ts
-        else:
-            # A prior event may cover several future steps (hopping and
-            # cumulative windows), so resume after its latest assigned end.
-            previous_window_ends = assign_fun(self.max_ts_int)
-            start_ts = (
-                max(previous_window_ends)
-                if previous_window_ends
-                else (self.max_ts_int // step + 1) * step
-            )
+        # Only window topologies need neutral records to trigger empty windows.
+        # Expiry-only topologies make progress using later real timestamps.
+        if assign_fun is not None:
+            if self.max_ts_int is None:
+                start_ts = first_ts
+            else:
+                # Earlier events may cover later steps in hopping and
+                # cumulative windows, so resume after their latest window end.
+                previous_window_ends = assign_fun(self.max_ts_int)
+                start_ts = (
+                    max(previous_window_ends)
+                    if previous_window_ends
+                    else (self.max_ts_int // fill_step + 1) * fill_step
+                )
 
-        # Window topologies need a neutral record to represent an empty window
-        # and move its trigger forward. Expiry-only topologies do not use this
-        # helper and can progress on later real records alone.
-        filler_fun = lambda ts: self._order("", 0, 0, ts)
-        filled_records = fill_empty_windows(
-            records, start_ts, end_ts, ts_fun, assign_fun, step, filler_fun
-        )
+            filler_fun = lambda ts: self._order("", 0, 0, ts)
+            records = fill_empty_windows(
+                records, start_ts, end_ts, ts_fun, assign_fun, fill_step, filler_fun
+            )
+        elif fill_fun is not None:
+            records = fill_fun(records)
 
         # Step through event time in fixed intervals. allowed_lateness affects
-        # when the topology expires state, not the size of these intervals.
-        batches = split_by_time_gap(filled_records, ts_fun, 2 * window_size, self.max_ts_int)
+        # state retention, not the size of these intervals.
+        batches = split_by_time_gap(records, ts_fun, split_interval, self.max_ts_int)
 
         # Event-time progress is monotonic even when this call contains only
         # late records.
