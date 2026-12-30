@@ -9,7 +9,7 @@ expiry controls how long late records can still affect retained state.
 
 import unittest
 
-from kafi.streams.expiry import Cumulative, Expiry, Hopping, Session, Sliding, Tumbling
+from kafi.streams.topologynode import Cumulative, Expiry, Hopping, Session, Sliding, Tumbling
 from kafi.streams.topologynode import TopologyNode as Tn
 
 class TestWindowsFillSplit(unittest.TestCase):
@@ -255,8 +255,6 @@ class TestWindowsFillSplit(unittest.TestCase):
                     case.process(
                         topology,
                         records[start:start + batch_size],
-                        ts_fun,
-                        expiry_int=15,
                     )
                 )
 
@@ -286,9 +284,6 @@ class TestWindowsFillSplit(unittest.TestCase):
                     case.process(
                         topology,
                         records[start:start + batch_size],
-                        ts_fun,
-                        size_int=10,
-                        _allowed_lateness_int=0,
                     )
                 )
 
@@ -324,9 +319,6 @@ class TestWindowsFillSplit(unittest.TestCase):
                     case.process(
                         topology,
                         records[start:start + batch_size],
-                        ts_fun,
-                        gap_int=5,
-                        _allowed_lateness_int=0,
                     )
                 )
             net_weight_by_window = {}
@@ -359,9 +351,6 @@ class TestWindowsFillSplit(unittest.TestCase):
                         case.process(
                             topology,
                             records[start:start + batch_size],
-                            ts_fun,
-                            gap_int=5,
-                            _allowed_lateness_int=0,
                         )
                     )
                 self.assertEqual(
@@ -380,8 +369,7 @@ class TestWindowsFillSplit(unittest.TestCase):
             case.setUp()
             topology = case.get_topology_sliding(ts_fun, size_int=10, allowed_lateness_int=allowed_lateness)
             for record in records:
-                case.process(topology, [record], ts_fun, size_int=10,
-                                     _allowed_lateness_int=allowed_lateness)
+                case.process(topology, [record])
             source = topology.get_source_nodes()[self.order_source_str]
             pending_by_lateness.append(set(source._pending_window_ends))
 
@@ -403,14 +391,10 @@ class TestWindowsFillSplit(unittest.TestCase):
                 case.setUp()
                 if window_type == "sliding":
                     topology = case.get_topology_sliding(ts_fun, 10, allowed_lateness)
-                    process = lambda batch: case.process(
-                        topology, batch, ts_fun, 10, allowed_lateness
-                    )
+                    process = lambda batch: case.process(topology, batch)
                 else:
                     topology = case.get_topology_session(ts_fun, 5, 10, allowed_lateness)
-                    process = lambda batch: case.process(
-                        topology, batch, ts_fun, 5, allowed_lateness
-                    )
+                    process = lambda batch: case.process(topology, batch)
 
                 for record in prior_records:
                     process([record])

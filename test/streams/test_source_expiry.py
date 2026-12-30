@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import cloudpickle
 
 from kafi.helpers import decompress
-from kafi.streams.expiry import Expiry, Hopping, Tumbling
+from kafi.streams.topologynode import Expiry, Hopping, Tumbling
 from kafi.streams.streams import Streams
 from kafi.streams.topologynode import TopologyNode as Tn
 
