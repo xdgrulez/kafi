@@ -174,12 +174,3 @@ def _cumulative_ends(ts, size, step):
     cycle_end = (ts // size) * size + size
     first_end = (ts // step) * step + step
     return [end for end in range(first_end, cycle_end + step, step) if end <= cycle_end]
-
-
-# Descriptive aliases make the public class names easy to discover while
-# keeping the concise names used in topology declarations.
-TumblingExpiry = Tumbling
-HoppingExpiry = Hopping
-CumulativeExpiry = Cumulative
-SlidingExpiry = Sliding
-SessionExpiry = Session
