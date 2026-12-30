@@ -23,6 +23,8 @@ from pydbsp.relational_operators import (
 from pydbsp.storage import DictStorage
 from pydbsp.zset import ZSet, ZSetAddition
 
+from kafi.streams.expiry import Expiry
+
 import copy, uuid
 
 import msgpack
@@ -37,6 +39,132 @@ logger = logging.getLogger(__name__)
 
 default_pack_fun = msgpack.packb
 default_unpack_fun = lambda x: msgpack.unpackb(x, strict_map_key=False)
+
+
+def _split_by_time_gap(records, ts_fun, max_time_gap, anchor_ts=None):
+    """Split sorted weighted records after fixed event-time intervals."""
+    batches = []
+    batch = []
+    for record, weight in records:
+        ts = ts_fun(record)
+        if batch and anchor_ts is not None and ts - anchor_ts >= max_time_gap:
+            batches.append(batch)
+            anchor_ts = ts_fun(batch[-1][0])
+            batch = []
+        if anchor_ts is None:
+            anchor_ts = ts
+        batch.append((record, weight))
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+def _fill_aligned_windows(records, start_ts, end_ts, ts_fun, assign_fun,
+                          step_int, filler_fun, coverage_records=None):
+    """Fill uncovered fixed-grid window ends in timestamp order."""
+    coverage_records = records if coverage_records is None else coverage_records
+    covered_ends = {
+        window_end
+        for record, _ in coverage_records
+        for window_end in assign_fun(ts_fun(record))
+    }
+    first_end = (start_ts // step_int + 1) * step_int
+    fillers = []
+    for window_end in range(first_end, end_ts, step_int):
+        if window_end not in covered_ends:
+            filler = filler_fun(window_end - step_int)
+            fillers.append((filler, 1))
+            covered_ends.update(assign_fun(ts_fun(filler)))
+
+    merged = []
+    filler_index = 0
+    for record_pair in records:
+        while (filler_index < len(fillers)
+               and ts_fun(fillers[filler_index][0]) < ts_fun(record_pair[0])):
+            merged.append(fillers[filler_index])
+            filler_index += 1
+        merged.append(record_pair)
+    merged.extend(fillers[filler_index:])
+    return merged
+
+
+def _fill_sliding_windows(records, ts_fun, size_int, pending_ends,
+                          watermark, filler_fun):
+    """Close observed sliding windows as real input reaches their ends."""
+    output = []
+    watermark = float("-inf") if watermark is None else watermark
+    pending = set(pending_ends)
+    index = 0
+    while index < len(records):
+        ts = ts_fun(records[index][0])
+        end = index + 1
+        while end < len(records) and ts_fun(records[end][0]) == ts:
+            end += 1
+
+        same_time = records[index:end]
+        if not any(weight > 0 for _, weight in same_time):
+            output.extend(same_time)
+            index = end
+            continue
+
+        due = sorted(window_end for window_end in pending if window_end < ts)
+        output.extend((filler_fun(window_end), 1) for window_end in due)
+        pending.difference_update(due)
+
+        output.extend(same_time)
+        for record, weight in same_time:
+            if weight <= 0:
+                continue
+            window_end = ts_fun(record) + size_int
+            if window_end > watermark:
+                pending.add(window_end)
+
+        due = sorted(window_end for window_end in pending if window_end == ts)
+        output.extend((filler_fun(window_end), 1) for window_end in due)
+        pending.difference_update(due)
+        index = end
+
+    pending_ends.clear()
+    pending_ends.update(pending)
+    return output
+
+
+def _fill_session_windows(records, ts_fun, gap_int, pending_ends,
+                          watermark, filler_fun):
+    """Use neutral source records to advance past observed session gaps."""
+    output = []
+    watermark = float("-inf") if watermark is None else watermark
+    pending = set(pending_ends)
+    index = 0
+    while index < len(records):
+        ts = ts_fun(records[index][0])
+        end = index + 1
+        while end < len(records) and ts_fun(records[end][0]) == ts:
+            end += 1
+
+        same_time = records[index:end]
+        if not any(weight > 0 for _, weight in same_time):
+            output.extend(same_time)
+            index = end
+            continue
+
+        due = sorted(session_end for session_end in pending if session_end < ts)
+        output.extend((filler_fun(session_end), 1) for session_end in due)
+        pending.difference_update(due)
+
+        output.extend(same_time)
+        session_end = ts + gap_int
+        if session_end > watermark:
+            pending.add(session_end)
+
+        due = sorted(session_end for session_end in pending if session_end == ts)
+        output.extend((filler_fun(session_end), 1) for session_end in due)
+        pending.difference_update(due)
+        index = end
+
+    pending_ends.clear()
+    pending_ends.update(pending)
+    return output
 
 #
 
@@ -66,6 +194,13 @@ class TopologyNode:
         self._source_str = None
         self._sink_str = None
         self._sink_str_list = None
+        # Source-level event-time processing configuration and progress.
+        self._source_expiry = None
+        self._filler_fun = None
+        self._priority_int = 0
+        self._source_input_tn = None
+        self.max_seen_ts_int = None
+        self._pending_window_ends = set()
         #
         self._reset_fun = None
 
@@ -1658,14 +1793,32 @@ class TopologyNode:
     ###
 
     @staticmethod
-    def source(source_str, **kwargs):
+    def source(source_str, expiry=None, filler_fun=None, priority_int=None, **kwargs):
         """Create a named input source node.
         
         Args:
             source_str: name of the input source
+            expiry: optional Expiry configuration; its operator is inserted
+                directly after the source
+            filler_fun: optional ``ts -> source_record`` function used by
+                window expiry configurations to advance event time
+            priority_int: signed-byte source processing priority. Higher
+                values are processed first; defaults to -1 with expiry and 0
+                without it.
             **kwargs: passed through to the underlying node(s)
         Returns:
-            tn: the newly created source topology node"""
+            tn: the source node, or its expiry operator when configured"""
+        if expiry is not None and not isinstance(expiry, Expiry):
+            raise TypeError("expiry must be an Expiry instance or None")
+        if filler_fun is not None and not callable(filler_fun):
+            raise TypeError("filler_fun must be callable or None")
+        if priority_int is None:
+            priority_int = -1 if expiry is not None else 0
+        if isinstance(priority_int, bool) or not isinstance(priority_int, int):
+            raise TypeError("priority_int must be an integer")
+        if not -128 <= priority_int <= 127:
+            raise ValueError("priority_int must be between -128 and 127")
+
         def _build_fun(evaluator):
             tn._evaluator = evaluator
             #
@@ -1675,8 +1828,15 @@ class TopologyNode:
         #
         tn = TopologyNode(f"source_{source_str}", {}, _build_fun, **kwargs)
         tn._source_str = source_str
+        tn._source_expiry = expiry
+        tn._filler_fun = filler_fun
+        tn._priority_int = priority_int
         #
-        return tn
+        if expiry is None:
+            return tn
+        expiry_tn = expiry.attach(tn)
+        expiry_tn._source_input_tn = tn
+        return expiry_tn
 
     def sink(self, sink_str):
         """Mark this node as a named output sink.
@@ -1756,6 +1916,9 @@ class TopologyNode:
             evaluator = merged_tn._create_evaluator()
             #
             merged_tn.__foreach(lambda tn: tn._build_fun(evaluator))
+            for source_tn in merged_tn.get_source_nodes().values():
+                source_tn.max_seen_ts_int = None
+                source_tn._pending_window_ends.clear()
         #
         _reset_fun()
         #
@@ -1857,6 +2020,8 @@ class TopologyNode:
         Return:
             tn: the modified topology node"""
         self._to_zSet_fun = to_zSet_fun
+        if self._source_input_tn is not None:
+            self._source_input_tn._to_zSet_fun = to_zSet_fun
         #
         return self
     
@@ -1954,18 +2119,141 @@ class TopologyNode:
     #
 
     def process(self, source_str_input_any_list_dict, gc_bool=True):
-        """Push input and return the latest output in one call.
+        """Process source input and return the resulting output.
+
+        If no source has an expiry configuration, all input is pushed together
+        in one DBSP step. Configured sources are
+        processed in priority order; their records are sorted, optionally
+        filled, and split into bounded event-time steps.
         
         Args:
             source_str_input_any_list_dict: a dictionary mapping source names to input lists to push
             gc_bool: if True, garbage-collect the state after processing (default = True)
         Return:
             output_any: the latest output"""
-        self.push(source_str_input_any_list_dict)
-        #
-        output_any = self.latest(gc_bool)
-        #
+        source_tn_dict = self.get_source_nodes()
+        configured_sources = [
+            source_tn for source_tn in source_tn_dict.values()
+            if source_tn._source_expiry is not None
+        ]
+
+        # Preserve the legacy path when source-level expiry is not configured:
+        # no sorting, filling, splitting, or sequential source processing.
+        if not configured_sources:
+            self.push(source_str_input_any_list_dict)
+            return self.latest(gc_bool)
+
+        output_any = None
+        source_order = sorted(
+            source_tn_dict.items(),
+            key=lambda item: (-item[1]._priority_int, item[0]),
+        )
+        for source_str, source_tn in source_order:
+            input_records = source_str_input_any_list_dict.get(source_str, [])
+            if not input_records:
+                continue
+
+            if source_tn._source_expiry is None:
+                input_zset = source_tn._to_zSet_fun(input_records, source_tn._pack_fun)
+                batches = [input_zset]
+            else:
+                batches = self._prepare_source_batches(source_tn, input_records)
+
+            for batch_zset in batches:
+                self._evaluator.push(source_tn._output_nodeId, batch_zset)
+                # Keep intermediate source state available to subsequent
+                # priority steps. Compact only after the whole call finishes.
+                step_output = self.latest(gc_bool=False)
+                output_any = self._merge_process_outputs(output_any, step_output)
+
+        # Match latest()'s empty output shape if every supplied batch was empty.
+        if output_any is None:
+            output_any = self.latest(gc_bool)
+        elif gc_bool:
+            self._evaluator.compact()
         return output_any
+
+    @staticmethod
+    def _merge_process_outputs(accumulated, step_output):
+        """Concatenate output deltas produced by sequential process steps."""
+        if accumulated is None:
+            if isinstance(step_output, dict):
+                return {key: list(value) for key, value in step_output.items()}
+            return list(step_output)
+        if isinstance(step_output, dict):
+            for key, value in step_output.items():
+                accumulated.setdefault(key, []).extend(value)
+        else:
+            accumulated.extend(step_output)
+        return accumulated
+
+    @staticmethod
+    def _prepare_source_batches(source_tn, input_records):
+        """Normalize, sort, fill and split one configured source input."""
+        expiry = source_tn._source_expiry
+        input_zset = source_tn._to_zSet_fun(input_records, source_tn._pack_fun)
+        records = [
+            (source_tn._unpack_fun(packed_record), weight)
+            for packed_record, weight in input_zset.items()
+            if weight
+        ]
+        if not records:
+            return []
+
+        records.sort(key=lambda record_pair: expiry.ts_fun(record_pair[0]))
+        previous_max_ts = source_tn.max_seen_ts_int
+        positive_records = [record_pair for record_pair in records if record_pair[1] > 0]
+        progress_ts_list = [expiry.ts_fun(record) for record, _ in positive_records]
+        first_progress_ts = min(progress_ts_list) if progress_ts_list else None
+        latest_progress_ts = max(progress_ts_list) if progress_ts_list else None
+        filler_fun = source_tn._filler_fun
+
+        if filler_fun is not None and positive_records and expiry.window_kind == "aligned":
+            assign_fun = expiry.get_assign_fun(source_tn)
+            if previous_max_ts is None:
+                start_ts = first_progress_ts
+            else:
+                previous_ends = assign_fun(previous_max_ts)
+                start_ts = (
+                    max(previous_ends) if previous_ends
+                    else (previous_max_ts // expiry.fill_step_int + 1)
+                    * expiry.fill_step_int
+                )
+            records = _fill_aligned_windows(
+                records, start_ts, latest_progress_ts, expiry.ts_fun,
+                assign_fun, expiry.fill_step_int, filler_fun,
+                coverage_records=positive_records,
+            )
+        elif filler_fun is not None and expiry.window_kind == "sliding":
+            records = _fill_sliding_windows(
+                records, expiry.ts_fun, expiry.size_int,
+                source_tn._pending_window_ends, previous_max_ts, filler_fun,
+            )
+        elif filler_fun is not None and expiry.window_kind == "session":
+            records = _fill_session_windows(
+                records, expiry.ts_fun, expiry.session_gap_int,
+                source_tn._pending_window_ends, previous_max_ts, filler_fun,
+            )
+
+        split_record = positive_records[0][0] if positive_records else records[0][0]
+        split_interval = expiry.split_interval(split_record)
+        batches = _split_by_time_gap(
+            records, expiry.ts_fun, split_interval, previous_max_ts
+        )
+        if latest_progress_ts is not None:
+            source_tn.max_seen_ts_int = (
+                latest_progress_ts if previous_max_ts is None
+                else max(previous_max_ts, latest_progress_ts)
+            )
+
+        batch_zsets = []
+        for batch in batches:
+            batch_dict = {}
+            for record, weight in batch:
+                packed_record = source_tn._pack_fun(record)
+                batch_dict[packed_record] = batch_dict.get(packed_record, 0) + weight
+            batch_zsets.append(ZSet(batch_dict))
+        return batch_zsets
 
     ###
     # Helpers
@@ -2101,6 +2389,28 @@ class TopologyNode:
         Return:
             evaluator: the evaluator of this topology node"""
         return self._evaluator
+
+    def get_source_process_state(self):
+        """Return event-time progress held outside the DBSP evaluator."""
+        return {
+            source_str: {
+                "max_seen_ts_int": source_tn.max_seen_ts_int,
+                "pending_window_ends": set(source_tn._pending_window_ends),
+            }
+            for source_str, source_tn in self.get_source_nodes().items()
+        }
+
+    def set_source_process_state(self, source_process_state_dict):
+        """Restore source event-time progress, tolerating old checkpoints."""
+        source_tn_dict = self.get_source_nodes()
+        for source_str, process_state in source_process_state_dict.items():
+            source_tn = source_tn_dict.get(source_str)
+            if source_tn is None:
+                continue
+            source_tn.max_seen_ts_int = process_state.get("max_seen_ts_int")
+            source_tn._pending_window_ends = set(
+                process_state.get("pending_window_ends", ())
+            )
 
     def set_state(self, evaluator):
         """Replace the underlying evaluator (circuit state).

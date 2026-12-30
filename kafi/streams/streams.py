@@ -40,22 +40,29 @@ class Streams(TopologyNode):
     #
 
     @staticmethod
-    def source(storage, source_str, topic_str=None, **kwargs):
+    def source(storage, source_str, topic_str=None, expiry=None, filler_fun=None,
+               priority_int=None, **kwargs):
         """Create a source node backed by a storage topic.
 
         Args:
             storage: storage backend implementing consumer() (e.g. Kafka)
             source_str: name of the input source
             topic_str: topic name on storage; defaults to source_str
+            expiry: optional source expiry/window configuration
+            filler_fun: optional ``ts -> source_record`` function for windows
+            priority_int: signed-byte source priority; higher values are
+                consumed and processed first
             **kwargs: passed to storage.consumer() at runtime
         Returns:
             tn: the newly created source topology node"""
-        tn = TopologyNode.source(source_str)
+        tn = TopologyNode.source(source_str, expiry=expiry, filler_fun=filler_fun,
+                                 priority_int=priority_int)
         tn.__class__ = Streams
         #
-        tn._topic_dict = {"storage": storage,
-                          "topic": source_str if topic_str is None else topic_str,
-                          "kwargs": kwargs}
+        source_tn = tn.get_source_nodes()[source_str]
+        source_tn._topic_dict = {"storage": storage,
+                                 "topic": source_str if topic_str is None else topic_str,
+                                 "kwargs": kwargs}
         #
         return tn
     
@@ -220,7 +227,8 @@ class Streams(TopologyNode):
                 return last_checkpointed_source_str_offsets_dict_dict
             #
             checkpoint_dict = {"state": built_tn.get_state(),
-                               "offsets": source_str_offsets_dict_dict}
+                               "offsets": source_str_offsets_dict_dict,
+                               "source_process_state": built_tn.get_source_process_state()}
             checkpoint_dict_bytes = cloudpickle.dumps(checkpoint_dict)
             compressed_checkpoint_dict_bytes = compress(checkpoint_dict_bytes)
             #
@@ -251,6 +259,9 @@ class Streams(TopologyNode):
                 checkpoint_dict_bytes = decompress(compressed_checkpoint_dict_bytes)
                 checkpoint_dict = cloudpickle.loads(checkpoint_dict_bytes)
                 built_tn.set_state(checkpoint_dict["state"])
+                built_tn.set_source_process_state(
+                    checkpoint_dict.get("source_process_state", {})
+                )
                 source_str_offsets_dict_dict = checkpoint_dict["offsets"]
                 #
                 checkpoint_offsets = {checkpoint_topic_str: {checkpoint_m["partition"]: checkpoint_m["offset"] + 1}}
@@ -265,6 +276,14 @@ class Streams(TopologyNode):
         group_str = kwargs["group"] if "group" in kwargs else f"streams_{get_millis()}"
         #
         source_str_topic_dict_dict = built_tn.get_source_str_topic_dict_dict()
+        source_str_source_tn_dict = built_tn.get_source_nodes()
+        source_str_list = sorted(
+            source_str_topic_dict_dict,
+            key=lambda source_str: (
+                -source_str_source_tn_dict[source_str]._priority_int,
+                source_str,
+            ),
+        )
         #
         source_str_offsets_dict_dict = None
         if checkpoint_storage is not None and checkpoint_topic_str:
@@ -282,7 +301,8 @@ class Streams(TopologyNode):
                 checkpoint_storage.create(checkpoint_topic_str)
         #
         source_str_consumer_dict = {}
-        for source_str, topic_dict in source_str_topic_dict_dict.items():
+        for source_str in source_str_list:
+            topic_dict = source_str_topic_dict_dict[source_str]
             storage = topic_dict["storage"]
             topic_str = topic_dict["topic"]
             source_kwargs = copy.deepcopy(topic_dict["kwargs"])
@@ -305,7 +325,8 @@ class Streams(TopologyNode):
             source_str_consumer_dict[source_str] = consumer
         #
         source_str_partitions_int_dict = {}
-        for source_str, topic_dict in source_str_topic_dict_dict.items():
+        for source_str in source_str_list:
+            topic_dict = source_str_topic_dict_dict[source_str]
             storage = topic_dict["storage"]
             topic_str = topic_dict["topic"]
             #
@@ -323,7 +344,8 @@ class Streams(TopologyNode):
         #
         try:
             while (stop_event is None or not stop_event.is_set()):
-                for source_str, consumer in source_str_consumer_dict.items():
+                for source_str in source_str_list:
+                    consumer = source_str_consumer_dict[source_str]
                     m_list = consumer.consume()
                     #
                     source_str_m_list_dict[source_str] = m_list
