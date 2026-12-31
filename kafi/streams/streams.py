@@ -66,7 +66,11 @@ class Streams(TopologyNode):
         return tn
 
     def source_order(self, source_str_list):
-        """Set the consumer poll order for this built Streams topology."""
+        """Set the Kafka poll order for a built Streams topology.
+
+        List every source exactly once. Results are passed to ``process`` in
+        this order, but an empty poll does not delay other sources.
+        """
         if self._reset_fun is None:
             raise RuntimeError("source_order must be set on a built Streams topology")
         if isinstance(source_str_list, str):
@@ -74,13 +78,14 @@ class Streams(TopologyNode):
         source_str_list = list(source_str_list)
         if not all(isinstance(source_str, str) for source_str in source_str_list):
             raise TypeError("source_order entries must be strings")
-        if len(source_str_list) != len(set(source_str_list)):
+        ordered_sources = set(source_str_list)
+        if len(source_str_list) != len(ordered_sources):
             raise ValueError("source_order cannot contain duplicate sources")
 
         source_names = set(self.get_source_str_topic_dict_dict())
-        if set(source_str_list) != source_names:
-            missing_sources = source_names - set(source_str_list)
-            unknown_sources = set(source_str_list) - source_names
+        if ordered_sources != source_names:
+            missing_sources = source_names - ordered_sources
+            unknown_sources = ordered_sources - source_names
             raise ValueError(
                 "source_order must list every Streams source exactly once; "
                 f"missing={sorted(missing_sources)}, unknown={sorted(unknown_sources)}"
@@ -302,6 +307,7 @@ class Streams(TopologyNode):
         source_str_list = getattr(built_tn, "_source_order_str_list", None)
         if source_str_list is None:
             source_str_list = list(source_str_topic_dict_dict)
+        # Preserve this order in the dictionary passed to TopologyNode.process().
         #
         source_str_offsets_dict_dict = None
         if checkpoint_storage is not None and checkpoint_topic_str:
@@ -343,7 +349,7 @@ class Streams(TopologyNode):
             source_str_consumer_dict[source_str] = consumer
         #
         source_str_partitions_int_dict = {}
-        for source_str in source_str_topic_dict_dict:
+        for source_str in source_str_list:
             topic_dict = source_str_topic_dict_dict[source_str]
             storage = topic_dict["storage"]
             topic_str = topic_dict["topic"]
@@ -368,10 +374,15 @@ class Streams(TopologyNode):
                     #
                     source_str_m_list_dict[source_str] = m_list
                 #
-                for source_str, source_m_list in source_str_m_list_dict.items():
+                for source_str in source_str_list:
+                    source_m_list = source_str_m_list_dict[source_str]
                     source_partitions_int = source_str_partitions_int_dict[source_str]
                     for partition_int in range(source_partitions_int):
-                        offset_int = next((m["offset"] for m in reversed(source_m_list) if m["partition"] ==    partition_int), None)
+                        offset_int = next(
+                            (m["offset"] for m in reversed(source_m_list)
+                             if m["partition"] == partition_int),
+                            None,
+                        )
                         if offset_int is not None:
                             source_str_offsets_dict_dict.setdefault(source_str, {})[partition_int] = offset_int + 1
                 #

@@ -2282,23 +2282,23 @@ class TopologyNode:
 
         If no source has an expiry configuration, all input is pushed together
         in one DBSP step. Otherwise, sources are processed in input dictionary
-        order. Configured sources are sorted, optionally filled, and split into
-        bounded event-time steps.
+        order, and each source's split batches are processed before moving to
+        the next source.
         
         Args:
-            source_str_input_any_list_dict: a dictionary mapping source names to input lists to push
+            source_str_input_any_list_dict: mapping of source names to input lists
             gc_bool: if True, garbage-collect the state after processing (default = True)
         Return:
             output_any: the latest output"""
         source_tn_dict = self.get_source_nodes()
-        configured_sources = [
-            source_tn for source_tn in source_tn_dict.values()
-            if source_tn._source_expiry is not None
-        ]
+        has_expiry = any(
+            source_tn._source_expiry is not None
+            for source_tn in source_tn_dict.values()
+        )
 
         # Preserve the legacy path when source-level expiry is not configured:
         # no sorting, filling, splitting, or sequential source processing.
-        if not configured_sources:
+        if not has_expiry:
             self.push(source_str_input_any_list_dict)
             return self.latest(gc_bool)
 
@@ -2346,7 +2346,7 @@ class TopologyNode:
 
     @staticmethod
     def _prepare_source_batches(source_tn, input_records):
-        """Normalize, sort, fill and split one configured source input."""
+        """Sort one source's records, add required fillers, then split by time."""
         expiry = source_tn._source_expiry
         input_zset = source_tn._to_zSet_fun(input_records, source_tn._pack_fun)
         records = [
@@ -2357,14 +2357,20 @@ class TopologyNode:
         if not records:
             return []
 
+        # Filling and splitting both depend on event-time order.
         records.sort(key=lambda record_pair: expiry.ts_fun(record_pair[0]))
         previous_max_ts = source_tn.max_seen_ts_int
         positive_records = [record_pair for record_pair in records if record_pair[1] > 0]
-        progress_ts_list = [expiry.ts_fun(record) for record, _ in positive_records]
-        first_progress_ts = min(progress_ts_list) if progress_ts_list else None
-        latest_progress_ts = max(progress_ts_list) if progress_ts_list else None
+        # Only positive weights advance event-time progress.
+        first_progress_ts = (
+            expiry.ts_fun(positive_records[0][0]) if positive_records else None
+        )
+        latest_progress_ts = (
+            expiry.ts_fun(positive_records[-1][0]) if positive_records else None
+        )
         filler_fun = source_tn._filler_fun
 
+        # Fixed-grid, sliding, and session windows need different filler rules.
         if filler_fun is not None and positive_records and expiry.window_kind == "aligned":
             assign_fun = expiry.get_assign_fun(source_tn)
             if previous_max_ts is None:
@@ -2392,6 +2398,7 @@ class TopologyNode:
                 source_tn._pending_window_ends, previous_max_ts, filler_fun,
             )
 
+        # Split after filling so synthetic records follow the same batch limits.
         split_record = positive_records[0][0] if positive_records else records[0][0]
         split_interval = expiry.split_interval(split_record)
         batches = _split_by_time_gap(
