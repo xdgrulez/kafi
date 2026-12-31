@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import cloudpickle
 
 from kafi.helpers import decompress
-from kafi.streams.topologynode import Expiry, Hopping, Tumbling
+from kafi.streams.topologynode import Expiry, Hopping
 from kafi.streams.streams import Streams
 from kafi.streams.topologynode import TopologyNode as Tn
 
@@ -70,18 +70,17 @@ class TestSourceExpiry(unittest.TestCase):
         self.assertEqual(pushed, [{source_name: records}])
         self.assertEqual(topology.get_source_nodes()[source_name].max_seen_ts_int, None)
 
-    def test_sources_are_processed_by_descending_priority(self):
+    def test_sources_are_processed_in_input_dictionary_order(self):
         ts_fun = lambda record: record["ts"]
-        early_source = Tn.source(
+        expiry_source = Tn.source(
             "expiry",
-            expiry=Expiry(ts_fun, lambda ts: ts + 100, split_interval_int=100),
-            priority_int=-5,
+            expiry=Expiry(ts_fun, lambda ts: ts + 100, split_interval_int=10),
         )
-        later_source = Tn.source("lookup", priority_int=8)
-        early_source.to_zSet(Tn._from_records)
-        later_source.to_zSet(Tn._from_records)
-        merged = early_source.map(lambda record: ("expiry", record)).merge(
-            later_source.map(lambda record: ("lookup", record))
+        lookup_source = Tn.source("lookup")
+        expiry_source.to_zSet(Tn._from_records)
+        lookup_source.to_zSet(Tn._from_records)
+        merged = expiry_source.map(lambda record: ("expiry", record)).merge(
+            lookup_source.map(lambda record: ("lookup", record))
         )
         topology = Tn.build(merged.sink("sink"))
 
@@ -94,33 +93,20 @@ class TestSourceExpiry(unittest.TestCase):
 
         topology._evaluator.push = record_push
         topology.process({
-            "expiry": [({"ts": 1}, 1)],
             "lookup": [({"ts": 1}, 1)],
+            "expiry": [({"ts": 1}, 1), ({"ts": 25}, 1)],
         })
 
         source_nodes = topology.get_source_nodes()
         self.assertEqual(
             pushed_node_ids,
             [source_nodes["lookup"]._output_nodeId,
+             source_nodes["expiry"]._output_nodeId,
              source_nodes["expiry"]._output_nodeId],
         )
 
-    def test_source_priority_is_a_signed_byte(self):
-        for value in (-128, 127):
-            self.assertEqual(Tn.source("valid", priority_int=value)._priority_int, value)
-        for value in (-129, 128):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                Tn.source("invalid", priority_int=value)
-
-    def test_expiry_source_priority_defaults_and_window_classes(self):
+    def test_window_classes(self):
         ts_fun = lambda record: record["ts"]
-        normal_source = Tn.source("normal")
-        expiry_source = Tn.source(
-            "expiry", expiry=Tumbling(ts_fun, size_int=10)
-        )
-
-        self.assertEqual(normal_source._priority_int, 0)
-        self.assertEqual(expiry_source.get_source_nodes()["expiry"]._priority_int, -1)
         self.assertEqual(Hopping(ts_fun, 10, 5).window_kind, "aligned")
 
     def test_streams_source_keeps_storage_config_on_raw_source(self):
@@ -132,7 +118,6 @@ class TestSourceExpiry(unittest.TestCase):
             topic_str="records-topic",
             expiry=Expiry(ts_fun, lambda ts: ts + 5, split_interval_int=5),
             filler_fun=lambda ts: {"ts": ts, "value": None},
-            priority_int=12,
             auto_offset_reset="earliest",
         )
 
@@ -140,9 +125,8 @@ class TestSourceExpiry(unittest.TestCase):
         self.assertIs(source_node._topic_dict["storage"], storage)
         self.assertEqual(source_node._topic_dict["topic"], "records-topic")
         self.assertEqual(source_node._topic_dict["kwargs"], {"auto_offset_reset": "earliest"})
-        self.assertEqual(source_node._priority_int, 12)
 
-    def test_streams_consumes_sources_by_priority(self):
+    def test_streams_source_order_controls_consume_order(self):
         consumed_topics = []
 
         class Consumer:
@@ -166,33 +150,25 @@ class TestSourceExpiry(unittest.TestCase):
             def partitions(self, topic):
                 return {topic: 1}
 
-        ts_fun = lambda record: record["ts"]
+        storage = Storage()
+        customers = Streams.source(storage, "customers")
+        orders = Streams.source(storage, "orders")
+        topology = Tn.build(customers.map(lambda record: record).merge(
+            orders.map(lambda record: record)
+        ).sink_fun(lambda records: None, "sink"))
+        for order in (["customers"], ["customers", "customers"], ["unknown", "orders"]):
+            with self.subTest(order=order), self.assertRaises(ValueError):
+                topology.source_order(order)
+        topology.source_order(["customers", "orders"])
+        stop_event = threading.Event()
+        Streams.streams_fun(
+            topology,
+            {"sink": (lambda records: None, lambda: None)},
+            stop_event=stop_event,
+            step_fun=lambda _topology, _offsets: stop_event.set(),
+        )
 
-        def consume_once(fact_priority=None):
-            consumed_topics.clear()
-            storage = Storage()
-            dimension = Streams.source(storage, "dimension")
-            facts = Streams.source(
-                storage,
-                "facts",
-                expiry=Expiry(ts_fun, lambda ts: ts + 10, split_interval_int=10),
-                priority_int=fact_priority,
-            )
-            merged = dimension.map(lambda record: record).merge(
-                facts.map(lambda record: record)
-            )
-            built = Tn.build(merged.sink_fun(lambda records: None, "sink"))
-            stop_event = threading.Event()
-            Streams.streams_fun(
-                built,
-                {"sink": (lambda records: None, lambda: None)},
-                stop_event=stop_event,
-                step_fun=lambda _built, _offsets: stop_event.set(),
-            )
-            return list(consumed_topics)
-
-        self.assertEqual(consume_once(), ["dimension", "facts"])
-        self.assertEqual(consume_once(fact_priority=1), ["facts", "dimension"])
+        self.assertEqual(consumed_topics, ["customers", "orders"])
 
     def test_streams_checkpoint_saves_each_source_max_seen_timestamp(self):
         checkpoint_records = []

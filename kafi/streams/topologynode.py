@@ -365,7 +365,6 @@ class TopologyNode:
         # Source-level event-time processing configuration and progress.
         self._source_expiry = None
         self._filler_fun = None
-        self._priority_int = 0
         self._source_input_tn = None
         self.max_seen_ts_int = None
         self._pending_window_ends = set()
@@ -1961,7 +1960,7 @@ class TopologyNode:
     ###
 
     @staticmethod
-    def source(source_str, expiry=None, filler_fun=None, priority_int=None, **kwargs):
+    def source(source_str, expiry=None, filler_fun=None, **kwargs):
         """Create a named input source node.
         
         Args:
@@ -1970,9 +1969,6 @@ class TopologyNode:
                 directly after the source
             filler_fun: optional ``ts -> source_record`` function used by
                 window expiry configurations to advance event time
-            priority_int: signed-byte source processing priority. Higher
-                values are processed first; defaults to -1 with expiry and 0
-                without it.
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the source node, or its expiry operator when configured"""
@@ -1980,12 +1976,8 @@ class TopologyNode:
             raise TypeError("expiry must be an Expiry instance or None")
         if filler_fun is not None and not callable(filler_fun):
             raise TypeError("filler_fun must be callable or None")
-        if priority_int is None:
-            priority_int = -1 if expiry is not None else 0
-        if isinstance(priority_int, bool) or not isinstance(priority_int, int):
-            raise TypeError("priority_int must be an integer")
-        if not -128 <= priority_int <= 127:
-            raise ValueError("priority_int must be between -128 and 127")
+        if "priority_int" in kwargs:
+            raise TypeError("priority_int is no longer supported")
 
         def _build_fun(evaluator):
             tn._evaluator = evaluator
@@ -1998,7 +1990,6 @@ class TopologyNode:
         tn._source_str = source_str
         tn._source_expiry = expiry
         tn._filler_fun = filler_fun
-        tn._priority_int = priority_int
         #
         if expiry is None:
             return tn
@@ -2290,9 +2281,9 @@ class TopologyNode:
         """Process source input and return the resulting output.
 
         If no source has an expiry configuration, all input is pushed together
-        in one DBSP step. Configured sources are
-        processed in priority order; their records are sorted, optionally
-        filled, and split into bounded event-time steps.
+        in one DBSP step. Otherwise, sources are processed in input dictionary
+        order. Configured sources are sorted, optionally filled, and split into
+        bounded event-time steps.
         
         Args:
             source_str_input_any_list_dict: a dictionary mapping source names to input lists to push
@@ -2312,12 +2303,10 @@ class TopologyNode:
             return self.latest(gc_bool)
 
         output_any = None
-        source_order = sorted(
-            source_tn_dict.items(),
-            key=lambda item: (-item[1]._priority_int, item[0]),
-        )
-        for source_str, source_tn in source_order:
-            input_records = source_str_input_any_list_dict.get(source_str, [])
+        for source_str, input_records in source_str_input_any_list_dict.items():
+            source_tn = source_tn_dict.get(source_str)
+            if source_tn is None:
+                continue
             if not input_records:
                 continue
 
@@ -2329,8 +2318,8 @@ class TopologyNode:
 
             for batch_zset in batches:
                 self._evaluator.push(source_tn._output_nodeId, batch_zset)
-                # Keep intermediate source state available to subsequent
-                # priority steps. Compact only after the whole call finishes.
+                # Keep intermediate source state available to later inputs.
+                # Compact only after the whole call finishes.
                 step_output = self.latest(gc_bool=False)
                 output_any = self._merge_process_outputs(output_any, step_output)
 

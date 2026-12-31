@@ -41,7 +41,7 @@ class Streams(TopologyNode):
 
     @staticmethod
     def source(storage, source_str, topic_str=None, expiry=None, filler_fun=None,
-               priority_int=None, **kwargs):
+               **kwargs):
         """Create a source node backed by a storage topic.
 
         Args:
@@ -50,13 +50,12 @@ class Streams(TopologyNode):
             topic_str: topic name on storage; defaults to source_str
             expiry: optional source expiry/window configuration
             filler_fun: optional ``ts -> source_record`` function for windows
-            priority_int: signed-byte source priority; higher values are
-                consumed and processed first
             **kwargs: passed to storage.consumer() at runtime
         Returns:
             tn: the newly created source topology node"""
-        tn = TopologyNode.source(source_str, expiry=expiry, filler_fun=filler_fun,
-                                 priority_int=priority_int)
+        if "priority_int" in kwargs:
+            raise TypeError("priority_int is no longer supported")
+        tn = TopologyNode.source(source_str, expiry=expiry, filler_fun=filler_fun)
         tn.__class__ = Streams
         #
         source_tn = tn.get_source_nodes()[source_str]
@@ -65,6 +64,30 @@ class Streams(TopologyNode):
                                  "kwargs": kwargs}
         #
         return tn
+
+    def source_order(self, source_str_list):
+        """Set the consumer poll order for this built Streams topology."""
+        if self._reset_fun is None:
+            raise RuntimeError("source_order must be set on a built Streams topology")
+        if isinstance(source_str_list, str):
+            raise TypeError("source_order must be a sequence of source names")
+        source_str_list = list(source_str_list)
+        if not all(isinstance(source_str, str) for source_str in source_str_list):
+            raise TypeError("source_order entries must be strings")
+        if len(source_str_list) != len(set(source_str_list)):
+            raise ValueError("source_order cannot contain duplicate sources")
+
+        source_names = set(self.get_source_str_topic_dict_dict())
+        if set(source_str_list) != source_names:
+            missing_sources = source_names - set(source_str_list)
+            unknown_sources = set(source_str_list) - source_names
+            raise ValueError(
+                "source_order must list every Streams source exactly once; "
+                f"missing={sorted(missing_sources)}, unknown={sorted(unknown_sources)}"
+            )
+
+        self._source_order_str_list = source_str_list
+        return self
     
     def sink(self, storage, sink_str, topic_str=None, **kwargs):
         """Mark a topology node as a sink backed by a topic.
@@ -276,14 +299,9 @@ class Streams(TopologyNode):
         group_str = kwargs["group"] if "group" in kwargs else f"streams_{get_millis()}"
         #
         source_str_topic_dict_dict = built_tn.get_source_str_topic_dict_dict()
-        source_str_source_tn_dict = built_tn.get_source_nodes()
-        source_str_list = sorted(
-            source_str_topic_dict_dict,
-            key=lambda source_str: (
-                -source_str_source_tn_dict[source_str]._priority_int,
-                source_str,
-            ),
-        )
+        source_str_list = getattr(built_tn, "_source_order_str_list", None)
+        if source_str_list is None:
+            source_str_list = list(source_str_topic_dict_dict)
         #
         source_str_offsets_dict_dict = None
         if checkpoint_storage is not None and checkpoint_topic_str:
@@ -325,7 +343,7 @@ class Streams(TopologyNode):
             source_str_consumer_dict[source_str] = consumer
         #
         source_str_partitions_int_dict = {}
-        for source_str in source_str_list:
+        for source_str in source_str_topic_dict_dict:
             topic_dict = source_str_topic_dict_dict[source_str]
             storage = topic_dict["storage"]
             topic_str = topic_dict["topic"]
