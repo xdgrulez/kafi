@@ -5,7 +5,14 @@ from unittest.mock import Mock
 import cloudpickle
 
 from kafi.helpers import decompress
-from kafi.streams.topologynode import Expiry, Hopping
+from kafi.streams.topologynode import (
+    Cumulative,
+    Expiry,
+    Hopping,
+    Session,
+    Sliding,
+    Tumbling,
+)
 from kafi.streams.streams import Streams
 from kafi.streams.topologynode import TopologyNode as Tn
 
@@ -108,6 +115,69 @@ class TestSourceExpiry(unittest.TestCase):
     def test_window_classes(self):
         ts_fun = lambda record: record["ts"]
         self.assertEqual(Hopping(ts_fun, 10, 5).window_kind, "aligned")
+
+    def test_group_by_agg_window_uses_upstream_window_configuration(self):
+        ts_fun = lambda record: record["ts"]
+        key_fun = lambda record: record["key"]
+        agg_fun = lambda agg, record: agg + record["value"]
+        project_fun = lambda key, agg: {"key": key, "value": agg}
+        trigger_project_fun = lambda window: window
+        cases = (
+            (Tumbling(ts_fun, 10), "group_by_agg_tumbling", (10,)),
+            (Hopping(ts_fun, 10, 5), "group_by_agg_hopping", (10, 5)),
+            (Cumulative(ts_fun, 20, 5), "group_by_agg_cumulative", (20, 5)),
+            (Sliding(ts_fun, 10), "group_by_agg_sliding", (10,)),
+            (Session(ts_fun, 7), "group_by_agg_session", (7,)),
+        )
+
+        for expiry, method_name, window_args in cases:
+            with self.subTest(window=type(expiry).__name__):
+                source = Tn.source("records", expiry=expiry)
+                expected = object()
+                operator = Mock(return_value=expected)
+                setattr(source, method_name, operator)
+
+                result = source.group_by_agg_window(
+                    ts_fun,
+                    key_fun,
+                    agg_fun,
+                    0,
+                    project_fun,
+                    trigger_project_fun=trigger_project_fun,
+                    trigger_positive_only_bool=False,
+                )
+
+                self.assertIs(result, expected)
+                self.assertEqual(
+                    operator.call_args.args,
+                    (ts_fun, *window_args, key_fun, agg_fun, 0, project_fun),
+                )
+                self.assertEqual(
+                    operator.call_args.kwargs,
+                    {
+                        "trigger_project_fun": trigger_project_fun,
+                        "trigger_positive_only_bool": False,
+                    },
+                )
+
+    def test_group_by_agg_window_requires_one_upstream_window(self):
+        ts_fun = lambda record: record["ts"]
+        key_fun = lambda record: record["key"]
+        agg_fun = lambda agg, record: agg
+        project_fun = lambda key, agg: (key, agg)
+        plain_source = Tn.source("plain")
+        window_source = Tn.source("window", expiry=Tumbling(ts_fun, 10))
+        another_window_source = Tn.source("another_window", expiry=Sliding(ts_fun, 10))
+
+        with self.assertRaisesRegex(ValueError, "requires one upstream window"):
+            plain_source.group_by_agg_window(
+                ts_fun, key_fun, agg_fun, 0, project_fun
+            )
+
+        with self.assertRaisesRegex(ValueError, "is ambiguous"):
+            window_source.merge(another_window_source).group_by_agg_window(
+                ts_fun, key_fun, agg_fun, 0, project_fun
+            )
 
     def test_streams_source_keeps_storage_config_on_raw_source(self):
         storage = Mock()

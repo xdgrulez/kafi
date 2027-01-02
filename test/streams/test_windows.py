@@ -15,7 +15,7 @@ class TestWindows(unittest.TestCase):
 
     def test_tumbling(self):
         size_int = 100
-        allowed_lateness_int = size_int * 2
+        lateness_int = size_int * 2
         #
         order_source_tn = Tn.source(self.order_source_str)
         order_source_tn.to_zSet(Tn._from_records)
@@ -24,7 +24,7 @@ class TestWindows(unittest.TestCase):
             .map(lambda r: {"customer_id": r["value"]["customer_id"],
                             "price": r["value"]["price"],
                             "ts": r["value"]["ts"]})
-            .expire_tumbling(lambda r: r["ts"], size_int, allowed_lateness_int)
+            .expire_tumbling(lambda r: r["ts"], size_int, lateness_int)
             .distinct()
         )
         #
@@ -123,7 +123,7 @@ class TestWindows(unittest.TestCase):
 
     def test_tumbling_explicit_watermarks(self):
         size_int = 100
-        allowed_lateness_int = size_int * 2
+        lateness_int = size_int * 2
         #
         order_source_tn = Tn.source(self.order_source_str)
         order_source_tn.to_zSet(Tn._from_records)
@@ -132,7 +132,7 @@ class TestWindows(unittest.TestCase):
             .map(lambda r: {"customer_id": r["value"]["customer_id"],
                             "price": r["value"]["price"],
                             "ts": r["value"]["ts"]})
-            .expire_tumbling(lambda r: r["ts"], size_int, allowed_lateness_int)
+            .expire_tumbling(lambda r: r["ts"], size_int, lateness_int)
             .distinct()
         )
         #
@@ -241,7 +241,7 @@ class TestWindows(unittest.TestCase):
     def test_hopping(self):
         size_int = 100
         hop_int = size_int // 2
-        allowed_lateness_int = size_int * 2
+        lateness_int = size_int * 2
         #
         order_source_tn = Tn.source(self.order_source_str)
         order_source_tn.to_zSet(Tn._from_records)
@@ -250,7 +250,7 @@ class TestWindows(unittest.TestCase):
             .map(lambda r: {"customer_id": r["value"]["customer_id"],
                             "price": r["value"]["price"],
                             "ts": r["value"]["ts"]})
-            .expire_hopping(lambda r: r["ts"], size_int, hop_int, allowed_lateness_int)
+            .expire_hopping(lambda r: r["ts"], size_int, hop_int, lateness_int)
             .distinct()
         )
         #
@@ -344,7 +344,7 @@ class TestWindows(unittest.TestCase):
     def test_cumulative(self):
         size_int = 100
         step_int = size_int // 5
-        allowed_lateness_int = size_int * 2
+        lateness_int = size_int * 2
         #
         order_source_tn = Tn.source(self.order_source_str)
         order_source_tn.to_zSet(Tn._from_records)
@@ -353,7 +353,7 @@ class TestWindows(unittest.TestCase):
             .map(lambda r: {"customer_id": r["value"]["customer_id"],
                             "price": r["value"]["price"],
                             "ts": r["value"]["ts"]})
-            .expire_cumulative(lambda r: r["ts"], size_int, step_int, allowed_lateness_int)
+            .expire_cumulative(lambda r: r["ts"], size_int, step_int, lateness_int)
             .distinct()
         )
         #
@@ -446,7 +446,7 @@ class TestWindows(unittest.TestCase):
 
     def test_sliding(self):
         size_int = 100
-        allowed_lateness = size_int * 2
+        lateness = size_int * 2
         #
         order_source_tn = Tn.source(self.order_source_str)
         order_source_tn.to_zSet(Tn._from_records)
@@ -455,7 +455,7 @@ class TestWindows(unittest.TestCase):
             .map(lambda r: {"customer_id": r["value"]["customer_id"],
                             "price": r["value"]["price"],
                             "ts": r["value"]["ts"]})
-            .expire_sliding(lambda r: r["ts"], size_int, allowed_lateness)
+            .expire_sliding(lambda r: r["ts"], size_int, lateness)
         )
         #
         sink_tn = order_tn.group_by_agg_sliding(
@@ -527,7 +527,7 @@ class TestWindows(unittest.TestCase):
     def test_session(self):
         gap_int = 20
         max_session_int = 200
-        allowed_lateness_int = gap_int * 3
+        lateness_int = gap_int * 3
         #
         order_source_tn = Tn.source(self.order_source_str)
         order_source_tn.to_zSet(Tn._from_records)
@@ -536,7 +536,7 @@ class TestWindows(unittest.TestCase):
             .map(lambda r: {"customer_id": r["value"]["customer_id"],
                             "price": r["value"]["price"],
                             "ts": r["value"]["ts"]})
-            .expire_session(lambda r: r["ts"], max_session_int, allowed_lateness_int)
+            .expire_session(lambda r: r["ts"], max_session_int, lateness_int)
             .distinct()
         )
         #
@@ -617,7 +617,7 @@ class TestWindows(unittest.TestCase):
     def test_threshold(self):
         gap_int = 20
         max_session_int = 200
-        allowed_lateness_int = gap_int * 3
+        lateness_int = gap_int * 3
         #
         order_source_tn = Tn.source(self.order_source_str)
         order_source_tn.to_zSet(Tn._from_records)
@@ -626,7 +626,7 @@ class TestWindows(unittest.TestCase):
             .map(lambda r: {"customer_id": r["value"]["customer_id"],
                             "price": r["value"]["price"],
                             "ts": r["value"]["ts"]})
-            .expire_session(lambda r: r["ts"], max_session_int, allowed_lateness_int)
+            .expire_session(lambda r: r["ts"], max_session_int, lateness_int)
             .distinct()
         )
         #

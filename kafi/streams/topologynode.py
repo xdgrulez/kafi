@@ -38,13 +38,10 @@ logger = logging.getLogger(__name__)
 default_pack_fun = msgpack.packb
 default_unpack_fun = lambda x: msgpack.unpackb(x, strict_map_key=False)
 
+#
 
 class Expiry:
-    """Expire source records using ``expiry_fun(event_ts)``.
-
-    Generic expiry uses ``expiry_fun(ts) - ts`` as its processing interval.
-    Window subclasses derive the interval from their configured size or gap.
-    """
+    """Expire source records using ``expiry_fun(ts_fun(r))``."""
 
     def __init__(self, ts_fun, expiry_fun):
         if not callable(ts_fun):
@@ -53,19 +50,20 @@ class Expiry:
             raise TypeError("expiry_fun must be callable")
         self.ts_fun = ts_fun
         self.expiry_fun = expiry_fun
-        self._step_interval_int = None
         self.window_kind = None
         self.fill_step_int = None
         self.session_gap_int = None
 
-    def attach(self, source_tn):
+    def add_expire_node(self, source_tn):
         """Add the corresponding explicit expiry operator to a source."""
         return source_tn.expire(self.ts_fun, self.expiry_fun)
 
-    def _split_interval(self, record):
-        if self._step_interval_int is not None:
-            return self._step_interval_int
-        ts = self.ts_fun(record)
+    def _split_interval(self, r):
+        if self.window_kind == "session":
+            return 2 * self.session_gap_int
+        if self.window_kind is not None:
+            return 2 * self.size_int
+        ts = self.ts_fun(r)
         interval = self.expiry_fun(ts) - ts
         return max(1, interval)
 
@@ -73,21 +71,20 @@ class Expiry:
 class Tumbling(Expiry):
     """Source retention and processing settings for tumbling windows."""
 
-    def __init__(self, ts_fun, size_int, allowed_lateness_int=0):
+    def __init__(self, ts_fun, size_int, lateness_int=0):
         if size_int <= 0:
             raise ValueError("size_int must be greater than zero")
         self.size_int = size_int
-        self.allowed_lateness_int = allowed_lateness_int
+        self.lateness_int = lateness_int
         super().__init__(
             ts_fun,
-            lambda ts: ((ts // size_int) + 2) * size_int + allowed_lateness_int,
+            lambda ts: ((ts // size_int) + 2) * size_int + lateness_int,
         )
-        self._step_interval_int = 2 * size_int
         self.window_kind = "aligned"
         self.fill_step_int = size_int
 
-    def attach(self, source_tn):
-        return source_tn.expire_tumbling(self.ts_fun, self.size_int, self.allowed_lateness_int)
+    def add_expire_node(self, source_tn):
+        return source_tn.expire_tumbling(self.ts_fun, self.size_int, self.lateness_int)
 
     def get_assign_fun(self, source_tn):
         return source_tn._assign_tumbling(self.size_int)
@@ -96,7 +93,7 @@ class Tumbling(Expiry):
 class Hopping(Expiry):
     """Source retention and processing settings for hopping windows."""
 
-    def __init__(self, ts_fun, size_int, hop_int, allowed_lateness_int=0):
+    def __init__(self, ts_fun, size_int, hop_int, lateness_int=0):
         if size_int <= 0:
             raise ValueError("size_int must be greater than zero")
         if hop_int <= 0:
@@ -105,21 +102,20 @@ class Hopping(Expiry):
             raise ValueError("hop_int must not exceed size_int")
         self.size_int = size_int
         self.hop_int = hop_int
-        self.allowed_lateness_int = allowed_lateness_int
+        self.lateness_int = lateness_int
         super().__init__(
             ts_fun,
-            lambda ts: _max_end(ts, self._assign(ts)) + size_int + allowed_lateness_int,
+            lambda ts: _max_end(ts, self._assign(ts)) + size_int + lateness_int,
         )
-        self._step_interval_int = 2 * size_int
         self.window_kind = "aligned"
         self.fill_step_int = hop_int
 
     def _assign(self, ts):
         return _hopping_ends(ts, self.size_int, self.hop_int)
 
-    def attach(self, source_tn):
+    def add_expire_node(self, source_tn):
         return source_tn.expire_hopping(self.ts_fun, self.size_int, self.hop_int,
-                                        self.allowed_lateness_int)
+                                        self.lateness_int)
 
     def get_assign_fun(self, source_tn):
         return source_tn._assign_hopping(self.size_int, self.hop_int)
@@ -128,7 +124,7 @@ class Hopping(Expiry):
 class Cumulative(Expiry):
     """Source retention and processing settings for cumulative windows."""
 
-    def __init__(self, ts_fun, size_int, step_int, allowed_lateness_int=0):
+    def __init__(self, ts_fun, size_int, step_int, lateness_int=0):
         if size_int <= 0:
             raise ValueError("size_int must be greater than zero")
         if step_int <= 0:
@@ -137,21 +133,20 @@ class Cumulative(Expiry):
             raise ValueError("step_int must divide size_int evenly")
         self.size_int = size_int
         self.step_int = step_int
-        self.allowed_lateness_int = allowed_lateness_int
+        self.lateness_int = lateness_int
         super().__init__(
             ts_fun,
             lambda ts: (
                 _max_end(ts, _cumulative_ends(ts, size_int, step_int))
-                + size_int + allowed_lateness_int
+                + size_int + lateness_int
             ),
         )
-        self._step_interval_int = 2 * size_int
         self.window_kind = "aligned"
         self.fill_step_int = step_int
 
-    def attach(self, source_tn):
+    def add_expire_node(self, source_tn):
         return source_tn.expire_cumulative(self.ts_fun, self.size_int, self.step_int,
-                                           self.allowed_lateness_int)
+                                           self.lateness_int)
 
     def get_assign_fun(self, source_tn):
         return source_tn._assign_cumulative(self.size_int, self.step_int)
@@ -160,20 +155,19 @@ class Cumulative(Expiry):
 class Sliding(Expiry):
     """Source retention and processing settings for sliding windows."""
 
-    def __init__(self, ts_fun, size_int, allowed_lateness_int=0):
+    def __init__(self, ts_fun, size_int, lateness_int=0):
         if size_int <= 0:
             raise ValueError("size_int must be greater than zero")
         self.size_int = size_int
-        self.allowed_lateness_int = allowed_lateness_int
+        self.lateness_int = lateness_int
         super().__init__(
             ts_fun,
-            lambda ts: ts + size_int + allowed_lateness_int,
+            lambda ts: ts + size_int + lateness_int,
         )
-        self._step_interval_int = 2 * size_int
         self.window_kind = "sliding"
 
-    def attach(self, source_tn):
-        return source_tn.expire_sliding(self.ts_fun, self.size_int, self.allowed_lateness_int)
+    def add_expire_node(self, source_tn):
+        return source_tn.expire_sliding(self.ts_fun, self.size_int, self.lateness_int)
 
 
 class Session(Expiry):
@@ -183,28 +177,27 @@ class Session(Expiry):
     session operator retains state for longer than the close gap.
     """
 
-    def __init__(self, ts_fun, gap_int, max_session_int=None, allowed_lateness_int=0):
+    def __init__(self, ts_fun, gap_int, max_session_int=None, lateness_int=0):
         if gap_int <= 0:
             raise ValueError("gap_int must be greater than zero")
         self.gap_int = gap_int
         self.max_session_int = gap_int if max_session_int is None else max_session_int
         if self.max_session_int <= 0:
             raise ValueError("max_session_int must be greater than zero")
-        self.allowed_lateness_int = allowed_lateness_int
+        self.lateness_int = lateness_int
         super().__init__(
             ts_fun,
             lambda ts: (
                 ((ts // self.max_session_int) + 1) * self.max_session_int
-                + allowed_lateness_int
+                + lateness_int
             ),
         )
-        self._step_interval_int = 2 * gap_int
         self.window_kind = "session"
         self.session_gap_int = gap_int
 
-    def attach(self, source_tn):
+    def add_expire_node(self, source_tn):
         return source_tn.expire_session(self.ts_fun, self.max_session_int,
-                                        self.allowed_lateness_int)
+                                        self.lateness_int)
 
 
 def _max_end(ts, ends):
@@ -1405,103 +1398,103 @@ class TopologyNode:
     # Timw Windows - Expiry
     ###
 
-    def _expire_assigned_windows(self, ts_fun, assign_fun, allowed_lateness_int,
+    def _expire_assigned_windows(self, ts_fun, assign_fun, lateness_int,
                                  retention_buffer_int=0, **kwargs):
         """Expire records after their latest assigned end and retention buffer."""
         return self.expire(
             ts_fun,
-            lambda ts: max(assign_fun(ts)) + retention_buffer_int + allowed_lateness_int,
+            lambda ts: max(assign_fun(ts)) + retention_buffer_int + lateness_int,
             **kwargs,
         )
 
-    def expire_tumbling(self, ts_fun, size_int, allowed_lateness_int=0, **kwargs):
+    def expire_tumbling(self, ts_fun, size_int, lateness_int=0, **kwargs):
         """Expire records once past their tumbling window.
         
         Args:
             ts_fun: r -> ts - get timestamp function
             size_int: window size
-            allowed_lateness_int: allowed lateness
+            lateness_int: allowed lateness
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
         return self._expire_assigned_windows(
             ts_fun,
             TopologyNode._assign_tumbling(size_int),
-            allowed_lateness_int,
+            lateness_int,
             retention_buffer_int=size_int,
             **kwargs,
         )
 
-    def expire_hopping(self, ts_fun, size_int, hop_int, allowed_lateness_int=0, **kwargs):
+    def expire_hopping(self, ts_fun, size_int, hop_int, lateness_int=0, **kwargs):
         """Expire records once past their latest hopping window.
         
         Args:
             ts_fun: r -> ts - get timestamp function
             size_int: window size
             hop_int: hop between windows, hop_int <= size_int
-            allowed_lateness_int: allowed lateness
+            lateness_int: allowed lateness
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
         return self._expire_assigned_windows(
             ts_fun,
             TopologyNode._assign_hopping(size_int, hop_int),
-            allowed_lateness_int,
+            lateness_int,
             retention_buffer_int=size_int,
             **kwargs,
         )
 
-    def expire_cumulative(self, ts_fun, size_int, step_int, allowed_lateness_int=0, **kwargs):
+    def expire_cumulative(self, ts_fun, size_int, step_int, lateness_int=0, **kwargs):
         """Expire records once past their cumulative window.
         
         Args:
             ts_fun: r -> ts - get timestamp function
             size_int: window size
             step_int: step size between windows
-            allowed_lateness_int: allowed lateness
+            lateness_int: allowed lateness
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
         return self._expire_assigned_windows(
             ts_fun,
             TopologyNode._assign_cumulative(size_int, step_int),
-            allowed_lateness_int,
+            lateness_int,
             retention_buffer_int=size_int,
             **kwargs,
         )
 
     
-    def expire_sliding(self, ts_fun, size_int, allowed_lateness_int=0, **kwargs):
+    def expire_sliding(self, ts_fun, size_int, lateness_int=0, **kwargs):
         """Expire records once past their own sliding window.
         
         Args:
             ts_fun: r -> ts - get timestamp function
             size_int: window size
-            allowed_lateness_int: allowed lateness
+            lateness_int: allowed lateness
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
         return self._expire_assigned_windows(
             ts_fun,
             TopologyNode._assign_sliding(size_int),
-            allowed_lateness_int,
+            lateness_int,
             **kwargs,
         )
 
-    def expire_session(self, ts_fun, max_session_int, allowed_lateness_int=0, **kwargs):
+    def expire_session(self, ts_fun, max_session_int, lateness_int=0, **kwargs):
         """Expire records once past their session boundary.
          
         Args:
             ts_fun: r -> ts - get timestamp function
             max_session_int: grid size used internally while bucketing session windows
-            allowed_lateness_int: allowed lateness
+            lateness_int: allowed lateness
             **kwargs: passed through to the underlying node(s)
         Returns:
             tn: the newly created topology node of the operator"""
         return self._expire_assigned_windows(
             ts_fun,
             TopologyNode._assign_session(max_session_int),
-            allowed_lateness_int,
+            lateness_int,
             **kwargs,
         )
 
@@ -1714,6 +1707,70 @@ class TopologyNode:
     ###
     # Time Windows - {Group By, Trigger}
     ###
+
+    def group_by_agg_window(self, ts_fun, key_fun, agg_fun, agg_initial_any,
+                            project_fun, **kwargs):
+        """Aggregate with the window type configured on one upstream source.
+
+        ``ts_fun`` remains explicit because aggregation may use a different
+        timestamp from source expiry. Window type and parameters come from the
+        source's ``Tumbling``, ``Hopping``, ``Cumulative``, ``Sliding``, or
+        ``Session`` configuration. The matching explicit operator can be used
+        when a different window is needed.
+
+        Args:
+            ts_fun: record -> event timestamp for this aggregation
+            key_fun: record -> grouping key
+            agg_fun: (aggregate, record) -> aggregate
+            agg_initial_any: initial aggregate value
+            project_fun: (key, aggregate) -> output record
+            **kwargs: forwarded to the selected explicit window operator
+        Raises:
+            ValueError: if no upstream source has a window, or if more than
+                one upstream source defines a window.
+        """
+        window_sources = [
+            (source_str, source_tn._source_expiry)
+            for source_str, source_tn in self.get_source_nodes().items()
+            if isinstance(source_tn._source_expiry,
+                          (Tumbling, Hopping, Cumulative, Sliding, Session))
+        ]
+        if not window_sources:
+            raise ValueError("group_by_agg_window requires one upstream window source")
+        if len(window_sources) > 1:
+            source_names = sorted(source_str for source_str, _ in window_sources)
+            raise ValueError(
+                "group_by_agg_window is ambiguous; upstream window sources: "
+                f"{source_names}"
+            )
+
+        _, window = window_sources[0]
+        if isinstance(window, Tumbling):
+            return self.group_by_agg_tumbling(
+                ts_fun, window.size_int, key_fun, agg_fun, agg_initial_any,
+                project_fun, **kwargs,
+            )
+        if isinstance(window, Hopping):
+            return self.group_by_agg_hopping(
+                ts_fun, window.size_int, window.hop_int, key_fun, agg_fun,
+                agg_initial_any, project_fun, **kwargs,
+            )
+        if isinstance(window, Cumulative):
+            return self.group_by_agg_cumulative(
+                ts_fun, window.size_int, window.step_int, key_fun, agg_fun,
+                agg_initial_any, project_fun, **kwargs,
+            )
+        if isinstance(window, Sliding):
+            if "trigger_fun" in kwargs:
+                raise TypeError("sliding windows do not support trigger_fun")
+            return self.group_by_agg_sliding(
+                ts_fun, window.size_int, key_fun, agg_fun, agg_initial_any,
+                project_fun, **kwargs,
+            )
+        return self.group_by_agg_session(
+            ts_fun, window.gap_int, key_fun, agg_fun, agg_initial_any,
+            project_fun, **kwargs,
+        )
 
     def group_by_agg_tumbling(self, ts_fun, size_int, key_fun, agg_fun, agg_initial_any, project_fun, trigger_fun=lambda r_end_ts_tuple, latest_ts: latest_ts >= r_end_ts_tuple[1], trigger_project_fun=lambda r_end_ts_tuple: {**r_end_ts_tuple[0], "window_end": r_end_ts_tuple[1]}, trigger_positive_only_bool=True, **kwargs):
         """Tumbling window aggregation, emitted once each window closes or using a custom trigger function.
@@ -1990,8 +2047,6 @@ class TopologyNode:
             raise TypeError("expiry must be an Expiry instance or None")
         if filler_fun is not None and not callable(filler_fun):
             raise TypeError("filler_fun must be callable or None")
-        if "priority_int" in kwargs:
-            raise TypeError("priority_int is no longer supported")
 
         def _build_fun(evaluator):
             tn._evaluator = evaluator
@@ -2007,7 +2062,7 @@ class TopologyNode:
         #
         if expiry is None:
             return tn
-        expiry_tn = expiry.attach(tn)
+        expiry_tn = expiry.add_expire_node(tn)
         expiry_tn._source_input_tn = tn
         return expiry_tn
 

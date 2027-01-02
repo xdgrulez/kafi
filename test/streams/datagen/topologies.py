@@ -312,25 +312,25 @@ def _get_built_tn_datagen_window(get_order_source_tn_fun,
         case "tumbling":
             retention = lambda tn: tn.expire_tumbling(ts_fun,
                                                       window_dict["size"],
-                                                      window_dict["allowed_lateness"])
+                                                      window_dict["lateness"])
         case "hopping":
             retention = lambda tn: tn.expire_hopping(ts_fun,
                                                      window_dict["size"],
                                                      window_dict["hop"],
-                                                     window_dict["allowed_lateness"])
+                                                     window_dict["lateness"])
         case "cumulative":
             retention = lambda tn: tn.expire_cumulative(ts_fun,
                                                         window_dict["size"],
                                                         window_dict["step"],
-                                                        window_dict["allowed_lateness"])
+                                                        window_dict["lateness"])
         case "sliding":
             retention = lambda tn: tn.expire_sliding(ts_fun,
                                                      window_dict["size"],
-                                                     window_dict["allowed_lateness"])
+                                                     window_dict["lateness"])
         case "session":
             retention = lambda tn: tn.expire_session(ts_fun,
                                                      window_dict["max_session"],
-                                                     window_dict["allowed_lateness"])
+                                                     window_dict["lateness"])
     #
     order_tn = retention(order_tn).distinct()
     #
@@ -445,7 +445,7 @@ def get_built_tn_datagen_tumbling_window(get_order_source_tn_fun,
                                             get_sink_tn_fun,
                                             {"type": "tumbling",
                                              "size": (size_int := ts_step_int * default_batch_size_int),
-                                             "allowed_lateness": size_int * 5}
+                                             "lateness": size_int * 5}
                                             )
     #
     return built_tn
@@ -461,7 +461,7 @@ def get_built_tn_datagen_hopping_window(get_order_source_tn_fun,
                                             {"type": "hopping",
                                              "size": (size_int := ts_step_int * default_batch_size_int),
                                              "hop": size_int // 5,
-                                             "allowed_lateness": size_int * 5}
+                                             "lateness": size_int * 5}
                                             )
     #
     return built_tn
@@ -477,7 +477,7 @@ def get_built_tn_datagen_cumulative_window(get_order_source_tn_fun,
                                             {"type": "cumulative",
                                              "size": (size_int := ts_step_int * default_batch_size_int),
                                              "step": size_int // 5,
-                                             "allowed_lateness": size_int * 5}
+                                             "lateness": size_int * 5}
                                             )
     #
     return built_tn
@@ -492,7 +492,7 @@ def get_built_tn_datagen_sliding_window(get_order_source_tn_fun,
                                             get_sink_tn_fun,
                                             {"type": "sliding",
                                              "size": (size_int := ts_step_int * default_batch_size_int),
-                                             "allowed_lateness": size_int * 5}
+                                             "lateness": size_int * 5}
                                             )
     #
     return built_tn
@@ -508,7 +508,7 @@ def get_built_tn_datagen_session_window(get_order_source_tn_fun,
                                             {"type": "session",
                                              "gap": (size_int := ts_step_int * default_batch_size_int),
                                              "max_session": (size_int := ts_step_int * default_batch_size_int * 2),
-                                             "allowed_lateness": size_int * 5}
+                                             "lateness": size_int * 5}
                                             )
     #
     return built_tn

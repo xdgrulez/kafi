@@ -29,10 +29,10 @@ class TestWindowsFillSplit(unittest.TestCase):
             "window_end": window_end,
         }
 
-    def get_topology_tumbling(self, ts_fun, size_int, allowed_lateness_int):
+    def get_topology_tumbling(self, ts_fun, size_int, lateness_int):
         order_source_tn = Tn.source(
             self.order_source_str,
-            expiry=Tumbling(ts_fun, size_int, allowed_lateness_int),
+            expiry=Tumbling(ts_fun, size_int, lateness_int),
             filler_fun=lambda ts: self._order("", 0, 0, ts),
         )
         order_source_tn.to_zSet(Tn.from_records)
@@ -44,9 +44,8 @@ class TestWindowsFillSplit(unittest.TestCase):
                             "ts": r["value"]["ts"]})
             .distinct()
         )
-        sink_tn = order_tn.group_by_agg_tumbling(
+        sink_tn = order_tn.group_by_agg_window(
             ts_fun=lambda r: r["ts"],
-            size_int=size_int,
             key_fun=lambda r: r["customer_id"],
             agg_fun=lambda agg_r, r: {"orders": agg_r["orders"] + 1,
                                       "total_price": agg_r["total_price"] + r["price"],
@@ -95,10 +94,10 @@ class TestWindowsFillSplit(unittest.TestCase):
         tn.from_zSet(Tn._to_records)
         return tn
 
-    def get_topology_sliding(self, ts_fun, size_int, allowed_lateness_int):
+    def get_topology_sliding(self, ts_fun, size_int, lateness_int):
         order_source_tn = Tn.source(
             self.order_source_str,
-            expiry=Sliding(ts_fun, size_int, allowed_lateness_int),
+            expiry=Sliding(ts_fun, size_int, lateness_int),
             filler_fun=lambda ts: self._order("", "__filler__", 0, ts),
         )
         order_source_tn.to_zSet(Tn.from_records)
@@ -112,9 +111,8 @@ class TestWindowsFillSplit(unittest.TestCase):
             })
             .distinct()
         )
-        sink_tn = order_tn.group_by_agg_sliding(
+        sink_tn = order_tn.group_by_agg_window(
             ts_fun=lambda r: r["ts"],
-            size_int=size_int,
             key_fun=lambda r: ("filler",) if r["is_filler"] else ("customer", r["customer_id"]),
             agg_fun=lambda agg_r, r: agg_r if r["is_filler"] else {
                 "orders": agg_r["orders"] + 1,
@@ -135,10 +133,10 @@ class TestWindowsFillSplit(unittest.TestCase):
         tn.from_zSet(Tn._to_records)
         return tn
 
-    def get_topology_session(self, ts_fun, gap_int, max_session_int, allowed_lateness_int):
+    def get_topology_session(self, ts_fun, gap_int, max_session_int, lateness_int):
         order_source_tn = Tn.source(
             self.order_source_str,
-            expiry=Session(ts_fun, gap_int, max_session_int, allowed_lateness_int),
+            expiry=Session(ts_fun, gap_int, max_session_int, lateness_int),
             filler_fun=lambda ts: self._order("", "__filler__", 0, ts),
         )
         order_source_tn.to_zSet(Tn.from_records)
@@ -152,9 +150,8 @@ class TestWindowsFillSplit(unittest.TestCase):
             })
             .distinct()
         )
-        sink_tn = order_tn.group_by_agg_session(
+        sink_tn = order_tn.group_by_agg_window(
             ts_fun=lambda r: r["ts"],
-            gap_int=gap_int,
             key_fun=lambda r: ("filler",) if r["is_filler"] else ("customer", r["customer_id"]),
             agg_fun=lambda agg_r, r: agg_r if r["is_filler"] else {
                 "orders": agg_r["orders"] + 1,
@@ -211,7 +208,7 @@ class TestWindowsFillSplit(unittest.TestCase):
         def process_in_batches(batch_size):
             case = TestWindowsFillSplit()
             case.setUp()
-            topology = case.get_topology_sliding(ts_fun, size_int=10, allowed_lateness_int=0)
+            topology = case.get_topology_sliding(ts_fun, size_int=10, lateness_int=0)
             output = []
             for start in range(0, len(records), batch_size):
                 output.extend(
@@ -245,7 +242,7 @@ class TestWindowsFillSplit(unittest.TestCase):
                 ts_fun,
                 gap_int=5,
                 max_session_int=100,
-                allowed_lateness_int=0,
+                lateness_int=0,
             )
             output = []
             for start in range(0, len(records), batch_size):
@@ -293,15 +290,15 @@ class TestWindowsFillSplit(unittest.TestCase):
                     {(1, 11): 1},
                 )
 
-    def test_sliding_fill_schedule_does_not_depend_on_allowed_lateness(self):
+    def test_sliding_fill_schedule_does_not_depend_on_lateness(self):
         ts_fun = lambda r: r["value"]["ts"]
         records = [self._order(str(ts), ts, 10, ts) for ts in (1, 4, 12, 19)]
         pending_by_lateness = []
 
-        for allowed_lateness in (0, 100):
+        for lateness in (0, 100):
             case = TestWindowsFillSplit()
             case.setUp()
-            topology = case.get_topology_sliding(ts_fun, size_int=10, allowed_lateness_int=allowed_lateness)
+            topology = case.get_topology_sliding(ts_fun, size_int=10, lateness_int=lateness)
             for record in records:
                 case.process(topology, [record])
             source = topology.get_source_nodes()[self.order_source_str]
@@ -320,14 +317,14 @@ class TestWindowsFillSplit(unittest.TestCase):
         for window_type in ("sliding", "session"):
             accepted_by_lateness = []
             fill_state_by_lateness = []
-            for allowed_lateness in (0, 30):
+            for lateness in (0, 30):
                 case = TestWindowsFillSplit()
                 case.setUp()
                 if window_type == "sliding":
-                    topology = case.get_topology_sliding(ts_fun, 10, allowed_lateness)
+                    topology = case.get_topology_sliding(ts_fun, 10, lateness)
                     process = lambda batch: case.process(topology, batch)
                 else:
-                    topology = case.get_topology_session(ts_fun, 5, 10, allowed_lateness)
+                    topology = case.get_topology_session(ts_fun, 5, 10, lateness)
                     process = lambda batch: case.process(topology, batch)
 
                 for record in prior_records:
@@ -384,7 +381,7 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_tumbling_identical_records_count_once(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_tumbling(ts_fun, size_int=10, allowed_lateness_int=0)
+        tn = self.get_topology_tumbling(ts_fun, size_int=10, lateness_int=0)
         repeated = self._order("same", 1, 10, 2)
 
         actual = self.process(tn, [repeated, repeated, self._order("advance", 2, 1, 20)])
@@ -422,7 +419,7 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_hopping_nondivisible_size_works_through_expiry_and_aggregation(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_hopping(ts_fun, size_int=10, hop_int=6, allowed_lateness_int=0)
+        tn = self.get_topology_hopping(ts_fun, size_int=10, hop_int=6, lateness_int=0)
 
         self.process(tn, [self._order("1", 1, 10, 6)])
         actual = self.process(tn, [self._order("2", 2, 10, 20)])
@@ -434,7 +431,7 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_hopping_previous_event_prevents_redundant_fillers_across_batches(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_hopping(ts_fun, size_int=10, hop_int=5, allowed_lateness_int=0)
+        tn = self.get_topology_hopping(ts_fun, size_int=10, hop_int=5, lateness_int=0)
 
         self.process(tn, [self._order("1", 1, 10, 10)])
         actual = self.process(tn, [self._order("2", 1, 10, 22)])
@@ -496,7 +493,7 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_cumulative_prior_event_covers_all_its_future_steps(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, allowed_lateness_int=0)
+        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, lateness_int=0)
 
         self.process(tn, [self._order("1", 1, 10, 2)])
         actual = self.process(tn, [self._order("2", 1, 10, 22)])
@@ -510,14 +507,14 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_cumulative_empty_batch_does_not_advance_time(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, allowed_lateness_int=0)
+        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, lateness_int=0)
 
         self.assert_output(self.process(tn, []), [])
         self.assertIsNone(tn.get_source_nodes()[self.order_source_str].max_seen_ts_int)
 
     def test_cumulative_long_gap_fills_only_uncovered_steps(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, allowed_lateness_int=0)
+        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, lateness_int=0)
 
         actual = self.process(tn, [self._order("1", 1, 10, 2), self._order("2", 1, 10, 37)])
 
@@ -534,7 +531,7 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_cumulative_identical_records_count_once(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, allowed_lateness_int=0)
+        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, lateness_int=0)
         repeated = self._order("same", 1, 10, 2)
 
         actual = self.process(tn, [repeated, repeated, self._order("advance", 2, 1, 22)])
@@ -548,7 +545,7 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_cumulative_multi_cycle_gap_splits_without_duplicate_retractions(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, allowed_lateness_int=0)
+        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, lateness_int=0)
 
         actual = self.process(tn, [self._order("1", 1, 10, 2), self._order("2", 1, 10, 85)])
 
@@ -562,7 +559,7 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_cumulative_late_event_corrects_every_retained_step(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, allowed_lateness_int=15)
+        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, lateness_int=15)
 
         self.process(tn, [self._order("1", 1, 10, 2)])
         self.process(tn, [self._order("2", 1, 10, 25)])
@@ -582,7 +579,7 @@ class TestWindowsFillSplit(unittest.TestCase):
 
     def test_cumulative_event_after_expiry_is_ignored(self):
         ts_fun = lambda r: r["value"]["ts"]
-        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, allowed_lateness_int=15)
+        tn = self.get_topology_cumulative(ts_fun, size_int=20, step_int=5, lateness_int=15)
 
         self.process(tn, [self._order("1", 1, 10, 2)])
         self.process(tn, [self._order("2", 1, 25, 25)])
@@ -597,8 +594,8 @@ class TestWindowsFillSplit(unittest.TestCase):
         # keinen doppelten Filler für [40, 50) und verarbeitet ts=51 sauber.
         ts_fun = lambda r: r["value"]["ts"]
         size_int = 10
-        allowed_lateness_int = 0
-        tn = self.get_topology_tumbling(ts_fun, size_int, allowed_lateness_int)
+        lateness_int = 0
+        tn = self.get_topology_tumbling(ts_fun, size_int, lateness_int)
 
         actual = self.process(tn, [self._order("1", 1, 10, 5), self._order("2", 1, 10, 47)])
         expected = [
@@ -717,10 +714,10 @@ class TestWindowsFillSplit(unittest.TestCase):
         expected_sorted_r_w_tuple_list = sorted(expected_r_w_tuple_list, key=sort_key)
         self.assertEqual(actual_sorted_r_w_tuple_list, expected_sorted_r_w_tuple_list)
 
-    def get_topology_hopping(self, ts_fun, size_int, hop_int, allowed_lateness_int):
+    def get_topology_hopping(self, ts_fun, size_int, hop_int, lateness_int):
         order_source_tn = Tn.source(
             self.order_source_str,
-            expiry=Hopping(ts_fun, size_int, hop_int, allowed_lateness_int),
+            expiry=Hopping(ts_fun, size_int, hop_int, lateness_int),
             filler_fun=lambda ts: self._order("", 0, 0, ts),
         )
         order_source_tn.to_zSet(Tn.from_records)
@@ -732,10 +729,8 @@ class TestWindowsFillSplit(unittest.TestCase):
                             "ts": r["value"]["ts"]})
             .distinct()
         )
-        sink_tn = order_tn.group_by_agg_hopping(
+        sink_tn = order_tn.group_by_agg_window(
             ts_fun=lambda r: r["ts"],
-            size_int=size_int,
-            hop_int=hop_int,
             key_fun=lambda r: r["customer_id"],
             agg_fun=lambda agg_r, r: {"orders": agg_r["orders"] + 1,
                                       "total_price": agg_r["total_price"] + r["price"],
@@ -751,10 +746,10 @@ class TestWindowsFillSplit(unittest.TestCase):
         tn.from_zSet(Tn._to_records)
         return tn
 
-    def get_topology_cumulative(self, ts_fun, size_int, step_int, allowed_lateness_int):
+    def get_topology_cumulative(self, ts_fun, size_int, step_int, lateness_int):
         order_source_tn = Tn.source(
             self.order_source_str,
-            expiry=Cumulative(ts_fun, size_int, step_int, allowed_lateness_int),
+            expiry=Cumulative(ts_fun, size_int, step_int, lateness_int),
             filler_fun=lambda ts: self._order("", 0, 0, ts),
         )
         order_source_tn.to_zSet(Tn.from_records)
@@ -766,10 +761,8 @@ class TestWindowsFillSplit(unittest.TestCase):
                             "ts": r["value"]["ts"]})
             .distinct()
         )
-        sink_tn = order_tn.group_by_agg_cumulative(
+        sink_tn = order_tn.group_by_agg_window(
             ts_fun=lambda r: r["ts"],
-            size_int=size_int,
-            step_int=step_int,
             key_fun=lambda r: r["customer_id"],
             agg_fun=lambda agg_r, r: {"orders": agg_r["orders"] + 1,
                                       "total_price": agg_r["total_price"] + r["price"],
@@ -817,7 +810,7 @@ class TestWindowsFillSplit(unittest.TestCase):
         self.assert_output(actual, expected)
 
     def test_hopping_late_event_fanout_with_lateness(self):
-        # Randfall: Late Event trifft mehrere Hops innerhalb allowed_lateness_int inkl. Retractions.
+        # Randfall: Late Event trifft mehrere Hops innerhalb lateness_int inkl. Retractions.
         ts_fun = lambda r: r["value"]["ts"]
         tn = self.get_topology_hopping(ts_fun, 10, 5, 15)
         self.process(tn, [self._order("1", 1, 10, 12), self._order("2", 1, 20, 27)])

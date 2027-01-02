@@ -53,8 +53,6 @@ class Streams(TopologyNode):
             **kwargs: passed to storage.consumer() at runtime
         Returns:
             tn: the newly created source topology node"""
-        if "priority_int" in kwargs:
-            raise TypeError("priority_int is no longer supported")
         tn = TopologyNode.source(source_str, expiry=expiry, filler_fun=filler_fun)
         tn.__class__ = Streams
         #
