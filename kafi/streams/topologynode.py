@@ -42,21 +42,18 @@ default_unpack_fun = lambda x: msgpack.unpackb(x, strict_map_key=False)
 class Expiry:
     """Expire source records using ``expiry_fun(event_ts)``.
 
-    ``split_interval_int`` controls the largest event-time span that one
-    ``process`` step advances.  When omitted, the interval is inferred from
-    the first record in each batch as ``expiry_fun(ts) - ts``.
+    Generic expiry uses ``expiry_fun(ts) - ts`` as its processing interval.
+    Window subclasses derive the interval from their configured size or gap.
     """
 
-    def __init__(self, ts_fun, expiry_fun, split_interval_int=None):
+    def __init__(self, ts_fun, expiry_fun):
         if not callable(ts_fun):
             raise TypeError("ts_fun must be callable")
         if not callable(expiry_fun):
             raise TypeError("expiry_fun must be callable")
-        if split_interval_int is not None and split_interval_int <= 0:
-            raise ValueError("split_interval_int must be greater than zero")
         self.ts_fun = ts_fun
         self.expiry_fun = expiry_fun
-        self.split_interval_int = split_interval_int
+        self._step_interval_int = None
         self.window_kind = None
         self.fill_step_int = None
         self.session_gap_int = None
@@ -65,9 +62,9 @@ class Expiry:
         """Add the corresponding explicit expiry operator to a source."""
         return source_tn.expire(self.ts_fun, self.expiry_fun)
 
-    def split_interval(self, record):
-        if self.split_interval_int is not None:
-            return self.split_interval_int
+    def _split_interval(self, record):
+        if self._step_interval_int is not None:
+            return self._step_interval_int
         ts = self.ts_fun(record)
         interval = self.expiry_fun(ts) - ts
         return max(1, interval)
@@ -81,8 +78,11 @@ class Tumbling(Expiry):
             raise ValueError("size_int must be greater than zero")
         self.size_int = size_int
         self.allowed_lateness_int = allowed_lateness_int
-        super().__init__(ts_fun, lambda ts: ((ts // size_int) + 2) * size_int + allowed_lateness_int,
-                         2 * size_int)
+        super().__init__(
+            ts_fun,
+            lambda ts: ((ts // size_int) + 2) * size_int + allowed_lateness_int,
+        )
+        self._step_interval_int = 2 * size_int
         self.window_kind = "aligned"
         self.fill_step_int = size_int
 
@@ -106,8 +106,11 @@ class Hopping(Expiry):
         self.size_int = size_int
         self.hop_int = hop_int
         self.allowed_lateness_int = allowed_lateness_int
-        super().__init__(ts_fun, lambda ts: _max_end(ts, self._assign(ts)) + size_int + allowed_lateness_int,
-                         2 * size_int)
+        super().__init__(
+            ts_fun,
+            lambda ts: _max_end(ts, self._assign(ts)) + size_int + allowed_lateness_int,
+        )
+        self._step_interval_int = 2 * size_int
         self.window_kind = "aligned"
         self.fill_step_int = hop_int
 
@@ -135,10 +138,14 @@ class Cumulative(Expiry):
         self.size_int = size_int
         self.step_int = step_int
         self.allowed_lateness_int = allowed_lateness_int
-        super().__init__(ts_fun,
-                         lambda ts: _max_end(ts, _cumulative_ends(ts, size_int, step_int))
-                         + size_int + allowed_lateness_int,
-                         2 * size_int)
+        super().__init__(
+            ts_fun,
+            lambda ts: (
+                _max_end(ts, _cumulative_ends(ts, size_int, step_int))
+                + size_int + allowed_lateness_int
+            ),
+        )
+        self._step_interval_int = 2 * size_int
         self.window_kind = "aligned"
         self.fill_step_int = step_int
 
@@ -158,8 +165,11 @@ class Sliding(Expiry):
             raise ValueError("size_int must be greater than zero")
         self.size_int = size_int
         self.allowed_lateness_int = allowed_lateness_int
-        super().__init__(ts_fun, lambda ts: ts + size_int + allowed_lateness_int,
-                         2 * size_int)
+        super().__init__(
+            ts_fun,
+            lambda ts: ts + size_int + allowed_lateness_int,
+        )
+        self._step_interval_int = 2 * size_int
         self.window_kind = "sliding"
 
     def attach(self, source_tn):
@@ -181,10 +191,14 @@ class Session(Expiry):
         if self.max_session_int <= 0:
             raise ValueError("max_session_int must be greater than zero")
         self.allowed_lateness_int = allowed_lateness_int
-        super().__init__(ts_fun,
-                         lambda ts: ((ts // self.max_session_int) + 1) * self.max_session_int
-                         + allowed_lateness_int,
-                         2 * gap_int)
+        super().__init__(
+            ts_fun,
+            lambda ts: (
+                ((ts // self.max_session_int) + 1) * self.max_session_int
+                + allowed_lateness_int
+            ),
+        )
+        self._step_interval_int = 2 * gap_int
         self.window_kind = "session"
         self.session_gap_int = gap_int
 
@@ -2400,7 +2414,7 @@ class TopologyNode:
 
         # Split after filling so synthetic records follow the same batch limits.
         split_record = positive_records[0][0] if positive_records else records[0][0]
-        split_interval = expiry.split_interval(split_record)
+        split_interval = expiry._split_interval(split_record)
         batches = _split_by_time_gap(
             records, expiry.ts_fun, split_interval, previous_max_ts
         )

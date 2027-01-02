@@ -87,7 +87,7 @@ class TestWindowsFillSplit(unittest.TestCase):
         """Build a source -> expiry -> sink topology without windows or aggregation."""
         order_source_tn = Tn.source(
             self.order_source_str,
-            expiry=Expiry(ts_fun, lambda ts: ts + expiry_int, expiry_int),
+            expiry=Expiry(ts_fun, lambda ts: ts + expiry_int),
         )
         order_source_tn.to_zSet(Tn.from_records)
         sink_tn = order_source_tn.sink(self.sink_str)

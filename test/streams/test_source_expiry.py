@@ -20,7 +20,7 @@ class TestSourceExpiry(unittest.TestCase):
 
         source = Tn.source(
             source_name,
-            expiry=Expiry(ts_fun, lambda ts: ts + 5, split_interval_int=5),
+            expiry=Expiry(ts_fun, lambda ts: ts + 5),
         )
         self.assertEqual(source._name_str, "expire_op")
         source.to_zSet(Tn._from_records)
@@ -74,7 +74,7 @@ class TestSourceExpiry(unittest.TestCase):
         ts_fun = lambda record: record["ts"]
         expiry_source = Tn.source(
             "expiry",
-            expiry=Expiry(ts_fun, lambda ts: ts + 100, split_interval_int=10),
+            expiry=Expiry(ts_fun, lambda ts: ts + 10),
         )
         lookup_source = Tn.source("lookup")
         expiry_source.to_zSet(Tn._from_records)
@@ -116,7 +116,7 @@ class TestSourceExpiry(unittest.TestCase):
             storage,
             "records",
             topic_str="records-topic",
-            expiry=Expiry(ts_fun, lambda ts: ts + 5, split_interval_int=5),
+            expiry=Expiry(ts_fun, lambda ts: ts + 5),
             filler_fun=lambda ts: {"ts": ts, "value": None},
             auto_offset_reset="earliest",
         )
@@ -227,7 +227,7 @@ class TestSourceExpiry(unittest.TestCase):
         source = Streams.source(
             storage,
             "records",
-            expiry=Expiry(ts_fun, lambda ts: ts + 10, split_interval_int=10),
+            expiry=Expiry(ts_fun, lambda ts: ts + 10),
         )
         source.to_zSet(
             lambda messages, pack_fun: Tn.from_records(
