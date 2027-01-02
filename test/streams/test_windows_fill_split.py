@@ -98,7 +98,7 @@ class TestWindowsFillSplit(unittest.TestCase):
         order_source_tn = Tn.source(
             self.order_source_str,
             expiry=Sliding(ts_fun, size_int, lateness_int),
-            filler_fun=lambda ts: self._order("", "__filler__", 0, ts),
+            filler_fun=lambda ts: self._order("", "__filler__", 1, ts),
         )
         order_source_tn.to_zSet(Tn.from_records)
         order_tn = (
@@ -107,28 +107,20 @@ class TestWindowsFillSplit(unittest.TestCase):
                 "customer_id": r["value"]["customer_id"],
                 "price": r["value"]["price"],
                 "ts": r["value"]["ts"],
-                "is_filler": r["value"]["order_id"] == "",
             })
             .distinct()
         )
         sink_tn = order_tn.group_by_agg_window(
             ts_fun=lambda r: r["ts"],
-            key_fun=lambda r: ("filler",) if r["is_filler"] else ("customer", r["customer_id"]),
-            agg_fun=lambda agg_r, r: agg_r if r["is_filler"] else {
-                "orders": agg_r["orders"] + 1,
-                "total_price": agg_r["total_price"] + r["price"],
-                "last_ts": max(agg_r["last_ts"], r["ts"]),
-            },
-            agg_initial_any={"orders": 0, "total_price": 0, "last_ts": 0},
-            project_fun=lambda key, agg_r: {
-                "customer_id": key[1] if key[0] == "customer" else None,
-                "orders": agg_r["orders"],
-                "total_price": agg_r["total_price"],
-                "last_ts": agg_r["last_ts"],
-                "is_filler": key[0] == "filler",
+            key_fun=lambda r: r["customer_id"],
+            agg_fun=lambda agg, r: {"total_price": agg["total_price"] + r["price"]},
+            agg_initial_any={"total_price": 0},
+            project_fun=lambda customer_id, agg: {
+                "customer_id": customer_id,
+                "total_price": agg["total_price"],
             },
             trigger_positive_only_bool=False,
-        ).filter(lambda r: not r["is_filler"]).sink(self.sink_str)
+        ).sink(self.sink_str)
         tn = Tn.build(sink_tn)
         tn.from_zSet(Tn._to_records)
         return tn
@@ -137,7 +129,7 @@ class TestWindowsFillSplit(unittest.TestCase):
         order_source_tn = Tn.source(
             self.order_source_str,
             expiry=Session(ts_fun, gap_int, max_session_int, lateness_int),
-            filler_fun=lambda ts: self._order("", "__filler__", 0, ts),
+            filler_fun=lambda ts: self._order("", "__filler__", 1, ts),
         )
         order_source_tn.to_zSet(Tn.from_records)
         order_tn = (
@@ -146,28 +138,20 @@ class TestWindowsFillSplit(unittest.TestCase):
                 "customer_id": r["value"]["customer_id"],
                 "price": r["value"]["price"],
                 "ts": r["value"]["ts"],
-                "is_filler": r["value"]["order_id"] == "",
             })
             .distinct()
         )
         sink_tn = order_tn.group_by_agg_window(
             ts_fun=lambda r: r["ts"],
-            key_fun=lambda r: ("filler",) if r["is_filler"] else ("customer", r["customer_id"]),
-            agg_fun=lambda agg_r, r: agg_r if r["is_filler"] else {
-                "orders": agg_r["orders"] + 1,
-                "total_price": agg_r["total_price"] + r["price"],
-                "last_ts": max(agg_r["last_ts"], r["ts"]),
-            },
-            agg_initial_any={"orders": 0, "total_price": 0, "last_ts": 0},
-            project_fun=lambda key, agg_r: {
-                "customer_id": key[1] if key[0] == "customer" else None,
-                "orders": agg_r["orders"],
-                "total_price": agg_r["total_price"],
-                "last_ts": agg_r["last_ts"],
-                "is_filler": key[0] == "filler",
+            key_fun=lambda r: r["customer_id"],
+            agg_fun=lambda agg, r: {"total_price": agg["total_price"] + r["price"]},
+            agg_initial_any={"total_price": 0},
+            project_fun=lambda customer_id, agg: {
+                "customer_id": customer_id,
+                "total_price": agg["total_price"],
             },
             trigger_positive_only_bool=False,
-        ).filter(lambda r: not r["is_filler"]).sink(self.sink_str)
+        ).sink(self.sink_str)
         tn = Tn.build(sink_tn)
         tn.from_zSet(Tn._to_records)
         return tn
@@ -201,6 +185,20 @@ class TestWindowsFillSplit(unittest.TestCase):
             with self.subTest(batch_size=batch_size):
                 self.assertEqual(process_in_batches(batch_size), expected)
 
+    def test_sliding_filler_is_emitted_under_its_record_key(self):
+        ts_fun = lambda r: r["value"]["ts"]
+        case = TestWindowsFillSplit()
+        case.setUp()
+        topology = case.get_topology_sliding(ts_fun, size_int=10, lateness_int=0)
+
+        case.process(topology, [self._order("first", 1, 10, 1)])
+        output = case.process(topology, [self._order("later", 2, 10, 12)])
+
+        self.assertIn(
+            ({"customer_id": "__filler__", "total_price": 1, "window_end": 21}, 1),
+            output,
+        )
+
     def test_sliding_fill_closes_reached_windows_independent_of_batch_size(self):
         ts_fun = lambda r: r["value"]["ts"]
         records = [self._order(str(ts), ts, 10, ts) for ts in (1, 4, 12, 19, 40, 41)]
@@ -218,15 +216,19 @@ class TestWindowsFillSplit(unittest.TestCase):
                     )
                 )
 
-            net_weight_by_customer = {}
+            net_weight_by_record = {}
             for record, weight in output:
-                customer_id = record["customer_id"]
-                net_weight_by_customer[customer_id] = net_weight_by_customer.get(customer_id, 0) + weight
-            return {customer_id: weight for customer_id, weight in net_weight_by_customer.items() if weight}
+                key = tuple(
+                    record[field]
+                    for field in ("customer_id", "total_price", "window_end")
+                )
+                net_weight_by_record[key] = net_weight_by_record.get(key, 0) + weight
+            return {key: weight for key, weight in net_weight_by_record.items() if weight}
 
+        expected = {(40, 10, 50): 1, (41, 10, 51): 1}
         for batch_size in (1, 2, len(records)):
             with self.subTest(batch_size=batch_size):
-                self.assertEqual(process_in_batches(batch_size), {40: 1, 41: 1})
+                self.assertEqual(process_in_batches(batch_size), expected)
 
     def test_session_fill_closes_gapped_sessions_independent_of_batch_size(self):
         ts_fun = lambda r: r["value"]["ts"]
@@ -254,11 +256,20 @@ class TestWindowsFillSplit(unittest.TestCase):
                 )
             net_weight_by_window = {}
             for record, weight in output:
-                key = (record["customer_id"], record["window_end"])
+                key = tuple(
+                    record[field]
+                    for field in ("customer_id", "total_price", "window_end")
+                )
                 net_weight_by_window[key] = net_weight_by_window.get(key, 0) + weight
             return {key: weight for key, weight in net_weight_by_window.items() if weight}
 
-        expected = {(1, 9): 1, (2, 17): 1, (3, 24): 1}
+        expected = {
+            (1, 5, 9): 1,
+            (2, 12, 17): 1,
+            (3, 19, 24): 1,
+            ("__filler__", 3, 22): 1,
+            ("__filler__", 1, 29): 1,
+        }
         for batch_size in (1, 2, len(records)):
             with self.subTest(batch_size=batch_size):
                 self.assertEqual(process_in_batches(batch_size), expected)
